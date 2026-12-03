@@ -17,6 +17,7 @@ import {
   answersFromSession,
   applyTutorReply,
   closeSession,
+  isGivingUp,
   LIMITS,
   NO_ANSWER,
   publicView,
@@ -25,7 +26,7 @@ import {
   VoiceError
 } from '../src/lib/voice/session';
 import { buildAdaptivePrompt, buildTutorPrompt } from '../src/lib/voice/prompt';
-import { checkAdaptiveQuestion, checkTutorReply } from '../src/lib/voice/validate';
+import { checkAdaptiveQuestion, checkTutorReply, isVerdict, quotedInputs } from '../src/lib/voice/validate';
 import type { GeneratedQuestion } from '../src/lib/questions/types';
 import { audioExtension, isLikelyNoise, sttConfig, vocabularyPrompt, voiceAvailable } from '../src/lib/voice/speech';
 import { joinMp3Segments } from '../src/lib/voice/mp3';
@@ -150,7 +151,7 @@ describe('voice check: conversation rules', () => {
     assert.strictEqual(s.turns.length, 1);
     assert.match(s.turns[0].text, /Question 1 of 4\. Why did you write part 1 this way\?$/);
     assert.ok(!s.turns[0].text.includes('`'));
-    assert.match(s.turns[0].text, /won't give you answers/);
+    assert.match(s.turns[0].text, /won't give you the answers/);
     assert.deepStrictEqual(Object.keys(s.progress), set.questions.map((q) => q.id));
   });
 
@@ -175,12 +176,12 @@ describe('voice check: conversation rules', () => {
     let s = startSession(set, 'm', 'v', 0);
     const q1 = set.questions[0].id;
     for (let i = 0; i < LIMITS.followUps; i++) {
-      s = addStudentTurn(set, s, 'not sure', 'voice', i);
+      s = addStudentTurn(set, s, 'it goes through the string somehow', 'voice', i);
       s = applyTutorReply(set, s, { say: 'Can you say more?', move: 'follow_up' }, i);
     }
     assert.strictEqual(s.progress[q1].followUps, LIMITS.followUps);
     assert.strictEqual(s.questionIndex, 0);
-    s = addStudentTurn(set, s, 'still not sure', 'voice', 5);
+    s = addStudentTurn(set, s, 'it swaps things until the middle', 'voice', 5);
     s = applyTutorReply(set, s, { say: 'Can you say even more about the loop?', move: 'follow_up' }, 5);
     assert.strictEqual(s.questionIndex, 1, 'a third follow-up becomes "next"');
     const moved = s.turns.filter((t) => t.questionId === q1 && t.kind === 'next');
@@ -232,6 +233,33 @@ describe('voice check: tutor replies', () => {
     assert.ok(check('Okay.', 'answer').problems.some((p) => p.includes('move')));
     assert.ok(check('Good. Why would that error show up on a later line?', 'probe').problems.some((p) => p.includes('right')));
     assert.deepStrictEqual(check('Okay. Why would that error show up on a later line?', 'probe').problems, []);
+    assert.ok(check('Look at line 8. When does it stop?').problems.some((p) => p.includes('line number')));
+  });
+
+  it('welcomes encouragement but not verdicts on whether the student was right', () => {
+    for (const say of [
+      'Thanks for talking that through. What happens with an empty string?',
+      "That's a tricky one, let's look at it together. When does the loop stop?",
+      'I like that you went step by step. What if the string had one character?',
+      'Nice work going step by step. What if the string had one character?',
+      "Take your time, there's no rush. What does the highlighted condition check?",
+      'What exactly happens when left and right meet?'
+    ]) {
+      assert.deepStrictEqual(check(say, 'probe').problems, [], say);
+    }
+    for (const say of [
+      'Okay, that matches the code. What about an uppercase letter?',
+      "That's right. What about an empty string?",
+      'Exactly! Now, what if the string were empty?',
+      'Not quite. Have a look at the loop condition again.',
+      "You're correct, so what happens with one character?",
+      'You got it. Why does the loop stop there?',
+      "You're onto something with the capital letters. What does lower change?",
+      "That's a good instinct to check. What happens next?"
+    ]) {
+      assert.ok(isVerdict(say), say);
+      assert.ok(check(say, 'probe').problems.some((p) => p.includes('right')), say);
+    }
     assert.ok(
       check('Think about how the loop stops halfway so each pair is swapped once.').problems.some((p) => p.includes('private'))
     );
@@ -294,6 +322,21 @@ describe('voice check: adaptive questioning', () => {
     assert.strictEqual(s.questionIndex, 1, 'a second probe becomes "next"');
   });
 
+  it('moves on the second time the student says they have nothing more', () => {
+    for (const t of ["That's all I can say.", 'No idea, sorry.', 'Hmm, I still do not know.', "I'm not sure."]) assert.ok(isGivingUp(t), t);
+    for (const t of ['It skips the spaces, so only letters are compared.', "I'm not sure, but I think left moves past the comma until it reaches a letter."]) {
+      assert.ok(!isGivingUp(t), t);
+    }
+    let s = startSession(set, 'm', 'v', 0);
+    s = addStudentTurn(set, s, "I don't know.", 'voice', 1);
+    s = applyTutorReply(set, s, { say: 'No worries. Have a look at the loop condition.', move: 'hint', read: read('none') }, 2);
+    assert.strictEqual(s.questionIndex, 0, 'one hint after the first time');
+    s = addStudentTurn(set, s, "That's all I can say.", 'voice', 3);
+    s = applyTutorReply(set, s, { say: 'Try one character in your head.', move: 'hint', read: read('none') }, 4);
+    assert.strictEqual(s.questionIndex, 1, 'the second time, the next question is asked');
+    assert.strictEqual(s.turns[s.turns.length - 2].kind, 'next');
+  });
+
   it('notices when a later question was answered early, and counts what was said for it', () => {
     let s = startSession(set, 'm', 'v', 0);
     s = addStudentTurn(set, s, 'I also used a loop to the middle for the swap', 'voice', 1);
@@ -349,6 +392,11 @@ describe('voice check: adaptive questioning', () => {
     assert.match(problems({ question: 'Why does `quicksort_helper` recurse here?' }), /quicksort_helper/);
     assert.match(problems({ question: set.questions[2].text }), /repeats/);
     assert.match(problems({ question: 'What happens when i == j on these lines?' }), /code symbols/);
+    assert.match(problems({ question: 'What does the comparison on line 8 do when the two pointers meet?' }), /line number/);
+    assert.deepStrictEqual(quotedInputs(`Let's try 'Aba' and "a!b", or ' '.`), ['Aba', 'a!b']);
+    const askedAbba = { ...base, asked: [{ ...set.questions[0], text: "What does your loop do with the word 'abba'?" }] };
+    assert.match(checkAdaptiveQuestion({ ...ADAPTIVE_OUTPUT, question: 'Picture abba again: what happens on these lines?' }, askedAbba).problems.join(' '), /already used/);
+    assert.match(problems({ question: 'Earlier you were right about the loop. What happens with an empty string?' }), /whether an earlier answer was right/);
     assert.match(problems({ type: 'process', moment_id: 'nope' }), /moment_id/);
     assert.match(problems({ focus: 'grade' }), /focus/);
   });
@@ -527,7 +575,7 @@ describe('voice check: running a conversation', () => {
     s = await studentTurn(rec.id, 'my answer 3', 'typed', null, last);
     assert.strictEqual(s.status, 'active', 'an extra question follows the planned ones');
     assert.strictEqual(s.adaptiveQuestions?.[0].id, 'a1');
-    assert.match(s.turns[s.turns.length - 1].text, /^One more question, based on what you have told me\. Earlier you said/);
+    assert.match(s.turns[s.turns.length - 1].text, /^One more question, based on what you've told me\. Earlier you said/);
     assert.ok(last.adaptivePrompts[0].user.includes('Student: my answer 0'), 'the extra question is written from the answers');
     assert.strictEqual(s.adaptiveLog?.length, 1);
     s = await studentTurn(rec.id, 'the middle one stays put', 'voice', null, scriptedTutor([said('Thanks.', 'next', 'solid')]));

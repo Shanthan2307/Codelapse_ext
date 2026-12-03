@@ -22,7 +22,7 @@ export const MAX_STUDENT_TURN_CHARS = 1500;
 export const NO_ANSWER = '(No answer given.)';
 
 /** Said instead of the model's line when a limit forces the conversation on. */
-export const MOVE_ON_LINE = "Thanks, that's fine. Let's move on.";
+export const MOVE_ON_LINE = "Thanks for working through that with me. Let's go to the next one.";
 
 /** Error with the HTTP status that fits it, for the voice routes. */
 export class VoiceError extends Error {
@@ -73,7 +73,7 @@ function askLine(set: QuestionSet, session: VoiceSession, index: number): string
   const questions = sessionQuestions(set, session);
   const question = questions[index];
   if (index >= set.questions.length) {
-    const lead = index === set.questions.length ? 'One more question, based on what you have told me.' : 'And one more.';
+    const lead = index === set.questions.length ? "One more question, based on what you've told me." : 'And one more.';
     return `${lead} ${spokenText(question.text)}`;
   }
   const covered = saidEarlier(session, question.id).length > 0 ? " You touched on this earlier, so just add anything you haven't said yet." : '';
@@ -87,9 +87,9 @@ export function startSession(set: QuestionSet, model: string, promptVersion: str
   }
   const first = set.questions[0];
   const welcome =
-    `Hi. I'll ask you ${set.questions.length} short questions about the code you submitted, one at a time, and maybe one more based on your answers. ` +
-    "The code for each question is on your screen. Take your time, and you can ask me to repeat or explain a question. " +
-    "I won't give you answers, but I can give you a hint if you're stuck.";
+    `Hi, thanks for doing this. I'll ask you ${set.questions.length} short questions about the code you wrote, one at a time, and maybe one more at the end. ` +
+    "There's no rush, and thinking out loud is great. The code for each question is on your screen, and you can ask me to repeat or explain a question. " +
+    "I won't give you the answers, but if you get stuck I'll give you a hint.";
   const session: VoiceSession = {
     status: 'active',
     promptVersion,
@@ -152,10 +152,20 @@ export function addStudentTurn(
   };
 }
 
+/** A short turn that only says the student has nothing (more) to say. */
+const GIVING_UP = /\b(that'?s all|that is all|that'?s it|nothing (more|else)|(do not|don'?t) know|no idea|no clue|not sure|can'?t (say|think of)|i give up)\b/i;
+
+/** True when a student turn only says they have nothing (more) to say, such as "That's all I can say." */
+export function isGivingUp(text: string): boolean {
+  return GIVING_UP.test(text) && (text.match(/[A-Za-z0-9']+/g) ?? []).length <= 8;
+}
+
 /**
  * The move that will really happen: a move past its limit, or any move once
- * the student has had their turns on this question, becomes "next" with a
- * neutral line (the model's line was written to continue this question).
+ * the student has had their turns on this question or has said twice that they
+ * have nothing more, becomes "next" with a warm line (the model's line was
+ * written to continue this question). Pressing a student who has given up
+ * does not tell us more and only makes the check harder for them.
  */
 export function effectiveReply(
   set: QuestionSet,
@@ -169,7 +179,8 @@ export function effectiveReply(
     (reply.move === 'hint' && progress.hints >= LIMITS.hints) ||
     (reply.move === 'clarify' && progress.clarifications >= LIMITS.clarifications) ||
     (reply.move === 'probe' && (progress.probes ?? 0) >= LIMITS.probes) ||
-    progress.studentTurns >= LIMITS.studentTurns;
+    progress.studentTurns >= LIMITS.studentTurns ||
+    session.turns.filter((t) => t.role === 'student' && t.questionId === question.id && isGivingUp(t.text)).length >= 2;
   return reply.move !== 'next' && overLimit ? { say: MOVE_ON_LINE, move: 'next' } : reply;
 }
 
@@ -236,8 +247,8 @@ export function closeSession(set: QuestionSet, session: VoiceSession, endedBy: '
   const question = currentQuestion(set, session);
   const text =
     endedBy === 'completed'
-      ? "That's all my questions. Thank you, your answers are saved."
-      : 'Okay, we can stop here. Thank you, your answers are saved.';
+      ? "That's all my questions. Thanks for talking me through your work. Your answers are saved."
+      : "Okay, we can stop here. Thanks for talking with me. Your answers are saved.";
   return {
     ...session,
     status: 'finished',

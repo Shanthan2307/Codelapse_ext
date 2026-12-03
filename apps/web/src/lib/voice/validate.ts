@@ -1,5 +1,5 @@
 import type { Moment } from '@codelapse/core';
-import { codeExcerpt, groundingProblems, momentExcerpts } from '../questions/validate';
+import { citedLinesProblems, codeExcerpt, groundingProblems, momentExcerpts, wordingProblems } from '../questions/validate';
 import type { AdaptiveFocus, GeneratedQuestion, QuestionExcerpt } from '../questions/types';
 import { MAX_ADAPTIVE_WORDS, MAX_SAY_WORDS } from './prompt';
 import { spokenText } from './session';
@@ -15,8 +15,20 @@ const CODE_CHARS = /[;{}]|```|==|!=|\+\+|--|->|<=|>=/;
 /** Phrases that ask for personal information. */
 const PERSONAL = /\b(your (full |real |last )?name|student (id|number)|e-?mail|phone|home address|where (do|are) you (live|from)|how old are you|your age)\b/i;
 
-/** Openings that tell the student they are right, which the tutor must not do. */
-const PRAISE = /^\s*(good|great|correct|exactly|perfect|excellent|nice|well done|that's right|that is right|right|yes, that's)\b/i;
+/**
+ * Verdicts: words that tell the student whether their answer was right or
+ * wrong, which the tutor must not do. Encouragement about effort ("Thanks for
+ * talking that through", "Nice, step by step") is welcome; a one-word opener
+ * such as "Good." or "Exactly!" on its own reads as a verdict.
+ */
+const VERDICT_OPENER = /^\s*(good|great|nice|right|correct|exactly|perfect|excellent|awesome|yes|yep|absolutely|precisely)\s*[.!,;:]/i;
+const VERDICT_PHRASE =
+  /\b(?:(?:that'?s|that is|that was|you'?re|you are|you were|your answer is|your answer was|this is)\s+(?:exactly\s+|absolutely\s+|totally\s+|completely\s+)?(?:right|correct|incorrect|wrong|spot on)|you got it|nailed it|not quite|well done|spot on|on the right track|(?:you'?re|you are) onto something|good instinct|getting (?:warmer|close)|(?:that|this|it) (?:matches|fits) (?:the|your) code)\b/i;
+
+/** True when a tutor line tells the student whether they were right. */
+export function isVerdict(text: string): boolean {
+  return VERDICT_OPENER.test(text) || VERDICT_PHRASE.test(text);
+}
 
 /** A run of this many words shared with the question writer's notes counts as giving the answer away. */
 const LEAK_WORDS = 6;
@@ -33,6 +45,13 @@ function sharesRun(a: string[], b: string[], n: number): boolean {
   for (let i = 0; i + n <= a.length; i++) if (runs.has(a.slice(i, i + n).join(' '))) return true;
   return false;
 }
+
+/** Inputs quoted in a question, such as 'Aba' or "a!b" (two or more visible characters). */
+export function quotedInputs(text: string): string[] {
+  return [...text.matchAll(/(?:^|[\s(])(['"])([^'"\n]{2,30})\1(?=[\s,.?!;:)]|$)/g)].map((m) => m[2]).filter((v) => v.trim().length >= 2);
+}
+
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 export interface CheckedReply {
   say: string;
@@ -76,8 +95,11 @@ export function checkTutorReply(output: unknown, question: GeneratedQuestion): C
   if (PERSONAL.test(say)) {
     problems.push('"say" asks about personal information. Talk only about the code.');
   }
-  if (PRAISE.test(say)) {
-    problems.push('"say" tells the student they are right. Acknowledge neutrally ("Okay.", "Thanks.") instead.');
+  if (isVerdict(say)) {
+    problems.push('"say" tells the student whether they were right. Encourage their effort instead ("Thanks for talking that through."), the same way for strong and weak answers.');
+  }
+  if (/\blines?\s+\d+/i.test(say)) {
+    problems.push('"say" gives a line number. Say "the highlighted lines" or describe the code in words.');
   }
   const sayWords = words(say);
   if (question.strongAnswerPoints.some((point) => sharesRun(sayWords, words(point), LEAK_WORDS))) {
@@ -89,8 +111,8 @@ export function checkTutorReply(output: unknown, question: GeneratedQuestion): C
 /** Used when the model's replies could not be used: keeps the conversation going without giving anything away. */
 export function fallbackReply(canFollowUp: boolean): { say: string; move: TutorMove } {
   return canFollowUp
-    ? { say: 'Could you say a little more about how you thought about that?', move: 'follow_up' }
-    : { say: "Thanks. Let's move on.", move: 'next' };
+    ? { say: 'Take your time. Could you say a little more about how you thought about that?', move: 'follow_up' }
+    : { say: "Thanks for working through that with me. Let's go to the next one.", move: 'next' };
 }
 
 export interface AdaptiveCheckContext {
@@ -127,9 +149,15 @@ export function checkAdaptiveQuestion(
   if (CODE_CHARS.test(text)) problems.push('The question contains code symbols; it is read aloud, so say it in words.');
   if (PERSONAL.test(text)) problems.push('The question asks about personal information. Ask only about the code.');
   if (/\bmoment\b|\bm-\w+-s\d|-t\d{3,}/i.test(text)) problems.push('The question mentions a moment id or "moment"; describe what happened instead.');
+  problems.push(...wordingProblems('The question', text));
+  if (isVerdict(text)) problems.push('The question tells the student whether an earlier answer was right. Ask it without judging.');
   const textWords = words(text);
   if (context.asked.some((q) => sharesRun(textWords, words(q.text), REPEAT_WORDS))) {
     problems.push('The question repeats one already asked. Ask about the idea from a different angle.');
+  }
+  const reused = context.asked.flatMap((q) => quotedInputs(q.text)).filter((input) => new RegExp(`(^|[^A-Za-z0-9])${escapeRegExp(input)}([^A-Za-z0-9]|$)`, 'i').test(text));
+  if (reused.length > 0) {
+    problems.push(`The question uses the input "${reused[0]}", which an earlier question already used. Pick a different input so the student has to apply the idea, not repeat an answer.`);
   }
   const knownText = [
     ...context.code.map((f) => f.content),
@@ -159,6 +187,7 @@ export function checkAdaptiveQuestion(
     } else if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start || end > lines.length) {
       problems.push(`"code_ref" cites lines ${String(ref.start_line)}-${String(ref.end_line)}, which are not in ${file.name}.`);
     } else {
+      problems.push(...citedLinesProblems('The question', text, lines, start, end));
       codeRef = { file: file.name, startLine: start, endLine: end };
       excerpts = [codeExcerpt(file.name, lines, start, end)];
     }

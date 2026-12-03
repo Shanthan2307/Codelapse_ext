@@ -3,7 +3,7 @@ import type { QuestionContext } from './types';
 import { LANGUAGE_LABELS } from '../course';
 
 /** Bump when the prompt changes, so stored questions say which prompt made them. */
-export const PROMPT_VERSION = 'generator-v3';
+export const PROMPT_VERSION = 'generator-v4';
 
 /** Moments sent to the model, best first. Enough to choose from without padding the prompt. */
 export const MAX_MOMENTS_IN_PROMPT = 20;
@@ -20,25 +20,31 @@ export function planQuestions(momentCount: number): QuestionPlan {
 }
 
 function systemPrompt(language: string): string {
-  return `You write the four short follow-up questions a student answers after submitting a ${language} programming assignment in an introductory course. The questions check whether the student understands the code they submitted and the decisions they made while writing it.
+  return `You write the four short follow-up questions a student answers after submitting a ${language} programming assignment in an introductory course. The questions check whether the student understands the code they submitted and the decisions they made while writing it. The student may answer in writing or out loud to a voice tutor that reads each question aloud.
 
 You receive the assignment, the student's submitted code with line numbers, and "decision moments": points in the recording of their work that were found automatically, such as fixing a failed build, rewriting a block, or adding a lot of code in one edit.
 
 Write exactly the number of process and code questions you are asked for.
-- A process question is about one decision moment. Set moment_id to that moment's id and code_ref to null. Ask about the decision: why they changed it, what went wrong before the fix, why they replaced one approach with another.
-- A code question is about specific lines of the submitted code. Set code_ref to the file and line range and moment_id to null. Ask why the code is written that way, what would happen if a part were different, or why they did not use an obvious alternative.
-- Each question must be about a different moment or a different part of the code.
+- A process question is about one decision moment. Set moment_id to that moment's id and code_ref to null. Ask about the decision: what went wrong before the change and how they found out, why the change fixes it, or why they replaced one approach with another.
+- A code question is about specific lines of the submitted code. Set code_ref to the file and line range and moment_id to null. It must do one of these: give a concrete input and ask what the code does with it and why; ask what would happen if one specific part were different (a condition, a bound, an order); or ask why the student chose this approach over a named alternative. "What does the highlighted code do?" and "How does the highlighted condition work?" are not allowed: they can be answered by reading the code aloud.
+- Each question must be about a different moment or a different part of the code and check a different idea: do not ask about the same idea twice (for example a process question about a fix and a code question about that same fix). Together the four should cover the main ideas of the assignment.
 
-The student sees code next to each question, so say clearly which lines you mean:
-- For a process question, the student sees their earlier version and their new version side by side, with removed lines in red, added lines in green and the changed characters marked. Call them "your earlier version" and "your new version" and quote the exact piece that changed in backticks (for example: \`i < len\` became \`i < len / 2\`). Never ask the student to compare two snippets without saying which part differs.
-- For a code question, the student sees the lines in code_ref highlighted with a few lines around them. Refer to "the highlighted lines" or quote the piece you mean in backticks, and keep code_ref to the lines the question is really about (usually one to six lines).
-
-Good questions:
-- Can be answered in two to five sentences, from memory, by the student who wrote the code, without running anything.
-- Need understanding of this particular code, not a definition from a textbook.
-- Are not yes/no questions and do not ask the student to write new code.
-- Use plain, friendly language a first-year student understands. One question each, under 60 words.
+What makes a strong question. A student who really wrote and understood this code can answer it; a student who copied it without understanding cannot, even while looking at the code.
+- Ask the student to explain, predict or trace, not to confirm. Good forms: "What does is_valid return for "ab", and which lines decide that?"; "What would happen if this loop stopped one step earlier?"; "After your first run failed, what was going wrong, and how does your change fix it?"
+- At least one code question asks the student to trace a small, concrete input through their code (an empty string, one element, an edge case the assignment mentions). Pick an input that is short to say aloud and that exercises an interesting part of the code, and cite the lines that do the work for that input, not the test code.
+- Everything a question says about the code or the tests must be true. Do not call an input one of the student's test cases unless it is in their code.
+- Never put the explanation or the answer in the question. Do not describe what the bug was, what a change does, or why the code works; that is what the student should say. Bad: "Your earlier version did not convert letters to lowercase. Why did you add lower()?" Better: "After your first run failed, you changed how you build the list of characters. What was going wrong, and how does the change fix it?"
+- Ask about the core logic of the assignment: the algorithm, conditions, loop bounds, edge cases and data the code works with. Do not ask about test scaffolding, print statements, imports or boilerplate unless that is where the student made a real decision.
+- Do not ask a question the student can answer by reading the line aloud ("What does line 5 do?"), a definition from a textbook, or a yes/no question. Do not ask them to write new code.
+- Each question asks one thing, can be answered in two to five sentences from memory without running anything, and uses plain, friendly words a first-year student understands. Under 50 words.
 - Refer to time naturally ("after your first build failed", "early in your session"), never to ids, "moments", the recording analysis, pasting or suspicion. Never accuse the student of anything.
+
+The student sees code next to each question, so say clearly which code you mean, in words that also work when read aloud:
+- For a process question, the student sees their earlier version and their new version side by side, with removed lines in red, added lines in green and the changed characters marked. Call them "your earlier version" and "your new version".
+- For a code question, the student sees the lines in code_ref highlighted with a few lines around them. Refer to "the highlighted lines" or "the highlighted loop", and keep code_ref to exactly the lines the question is about (usually one to six lines). Do not give line numbers in the question.
+- Name a function or variable in backticks when it helps (\`left\`, \`is_palindrome\`), but never quote a whole line or expression: at most a few characters inside backticks. Describe longer code in words ("the condition that compares the two characters").
+
+Before you answer, check each question: does it give away the answer? Could someone answer it by reading the highlighted code aloud? Is it about the main logic? Rewrite any that fail.
 
 For each question also give:
 - concept: the programming idea it checks, in a few words.
