@@ -215,7 +215,7 @@ For a SQLite file of everything, run `npm run research:db -- --from supabase`. T
 
 ### Before testers use it
 
-- Free Supabase projects pause after a week with no activity; restore them from the dashboard.
+- Free Supabase projects pause after a week with no activity, which takes the whole site down. A daily Vercel Cron job (`apps/web/vercel.json`) calls `/api/keepalive`, which reads the database once to keep it awake. Set `CRON_SECRET` in Vercel so only the cron job can call it. If the project pauses anyway, restore it from the Supabase dashboard.
 - Student code, recordings and answers are now stored by Vercel and Supabase (and still sent to the AI provider). Make sure testers' consent covers this.
 
 ## Data handling
