@@ -24,13 +24,14 @@ import {
   startSession,
   VoiceError
 } from '../src/lib/voice/session';
-import { buildTutorPrompt } from '../src/lib/voice/prompt';
-import { checkTutorReply } from '../src/lib/voice/validate';
+import { buildAdaptivePrompt, buildTutorPrompt } from '../src/lib/voice/prompt';
+import { checkAdaptiveQuestion, checkTutorReply } from '../src/lib/voice/validate';
+import type { GeneratedQuestion } from '../src/lib/questions/types';
 import { audioExtension, isLikelyNoise, sttConfig, vocabularyPrompt, voiceAvailable } from '../src/lib/voice/speech';
 import { joinMp3Segments } from '../src/lib/voice/mp3';
-import { finishVoice, getVoiceSession, startVoice, studentTurn } from '../src/lib/voice/run';
+import { finishVoice, getVoiceSession, startVoice, studentTurn, tutorContext } from '../src/lib/voice/run';
 import type { TutorModel } from '../src/lib/voice/tutor';
-import type { TutorMove } from '../src/lib/voice/types';
+import type { TutorMove, TutorRead } from '../src/lib/voice/types';
 import { needsInstructor } from '../src/proxy';
 
 const RECORDINGS = path.resolve(__dirname, '../../../fixtures/recordings');
@@ -79,20 +80,62 @@ async function questionSet(rec: SubmissionRecord): Promise<QuestionSet> {
   return set;
 }
 
+/** A tutor reply as the model sends it: its read of the answer, then what it says. */
+function said(say: string, move: TutorMove | string, understanding = 'partial', covers: string[] = []) {
+  return { understanding, gap: understanding === 'solid' ? '' : 'did not say why', covers, say, move };
+}
+
 /** A tutor that replies from a script, and remembers the prompts it was given. */
-function scriptedTutor(replies: unknown[]): TutorModel & { prompts: { system: string; user: string }[] } {
+function scriptedTutor(
+  replies: unknown[],
+  adaptive: unknown[] = []
+): TutorModel & { prompts: { system: string; user: string }[]; adaptivePrompts: { system: string; user: string }[] } {
   const prompts: { system: string; user: string }[] = [];
+  const adaptivePrompts: { system: string; user: string }[] = [];
   return {
     provider: 'featherless',
     model: 'scripted',
     prompts,
+    adaptivePrompts,
     async reply(prompt) {
       prompts.push(prompt);
       const next = replies.shift();
       if (next instanceof Error) throw next;
-      return { output: next as { say: string; move: TutorMove } };
+      return { output: next as Awaited<ReturnType<TutorModel['reply']>>['output'] };
+    },
+    async adaptiveQuestion(prompt) {
+      adaptivePrompts.push(prompt);
+      const next = adaptive.shift();
+      if (next instanceof Error || next === undefined) throw next ?? new Error('no adaptive question scripted');
+      return { output: next as Awaited<ReturnType<TutorModel['adaptiveQuestion']>>['output'] };
     }
   };
+}
+
+/** A valid extra question about lines 12-14 of reverse.c, as the model sends it. */
+const ADAPTIVE_OUTPUT = {
+  focus: 'gap',
+  type: 'code',
+  moment_id: null,
+  code_ref: { file: 'reverse.c', start_line: 12, end_line: 14 },
+  concept: 'loop bounds',
+  question: 'Earlier you said the loop stops in the middle. What would happen on these lines if the string had an odd number of characters?',
+  rationale: 'The student described the stopping point only after a hint.',
+  strong_answer_points: ['the middle character stays in place']
+};
+
+function adaptiveQuestion(set: QuestionSet): GeneratedQuestion {
+  const checked = checkAdaptiveQuestion(ADAPTIVE_OUTPUT, {
+    id: 'a1',
+    code: [{ name: 'reverse.c', content: CODE.toString('utf-8') }],
+    moments: record().moments,
+    recordedMs: record().recording.recordedMs,
+    asked: set.questions,
+    model: 'scripted',
+    promptVersion: 'adaptive-v1'
+  });
+  assert.deepStrictEqual(checked.problems, []);
+  return checked.question!;
 }
 
 describe('voice check: conversation rules', () => {
@@ -122,7 +165,8 @@ describe('voice check: conversation rules', () => {
     const asks = s.turns.filter((t) => t.kind === 'ask').map((t) => t.text);
     assert.strictEqual(asks.length, 4);
     assert.match(asks[1], /^Question 2 of 4\. Why did you write part 2 this way\?$/);
-    assert.match(asks[3], /^Last question\./);
+    assert.match(asks[3], /^Question 4 of 4\./);
+    assert.match(s.turns[s.turns.length - 1].text, /all my questions/);
     assert.strictEqual(s.turns[s.turns.length - 1].kind, 'close');
     assert.throws(() => addStudentTurn(set, s, 'more', 'voice', 9), VoiceError);
   });
@@ -172,7 +216,7 @@ describe('voice check: tutor replies', () => {
   before(async () => {
     set = await questionSet(record());
   });
-  const check = (say: string, move = 'hint') => checkTutorReply({ say, move }, set.questions[0]);
+  const check = (say: string, move = 'hint') => checkTutorReply(said(say, move, 'none'), set.questions[0]);
 
   it('accepts a short question-style hint and cleans it for speech', () => {
     const r = check('What does `strlen` return for an *empty* string?');
@@ -186,6 +230,8 @@ describe('voice check: tutor replies', () => {
     assert.ok(check('Before we go on, what is your student ID?').problems.some((p) => p.includes('personal')));
     assert.ok(check('word '.repeat(60)).problems.some((p) => p.includes('longer')));
     assert.ok(check('Okay.', 'answer').problems.some((p) => p.includes('move')));
+    assert.ok(check('Good. Why would that error show up on a later line?', 'probe').problems.some((p) => p.includes('right')));
+    assert.deepStrictEqual(check('Okay. Why would that error show up on a later line?', 'probe').problems, []);
     assert.ok(
       check('Think about how the loop stops halfway so each pair is swapped once.').problems.some((p) => p.includes('private'))
     );
@@ -215,6 +261,141 @@ describe('voice check: tutor replies', () => {
   });
 });
 
+describe('voice check: adaptive questioning', () => {
+  let set: QuestionSet;
+  const read = (understanding: TutorRead['understanding'], covers: string[] = []): TutorRead => ({ understanding, gap: '', covers });
+  before(async () => {
+    set = await questionSet(record());
+  });
+
+  it('keeps the tutor\'s read of each answer, but never sends it to the student', () => {
+    const r = checkTutorReply(said('What happens with an empty string?', 'probe', 'solid'), set.questions[0]);
+    assert.deepStrictEqual(r.problems, []);
+    assert.deepStrictEqual(r.read, { understanding: 'solid', gap: '', covers: [] });
+    assert.ok(
+      checkTutorReply({ say: 'Okay.', move: 'next' }, set.questions[0]).problems.some((p) => p.includes('understanding')),
+      'a reply without a read is asked for again'
+    );
+    let s = startSession(set, 'm', 'v', 0);
+    s = addStudentTurn(set, s, 'it swaps from both ends until they meet', 'voice', 1);
+    s = applyTutorReply(set, s, { ...r }, 2);
+    assert.strictEqual(s.turns[s.turns.length - 1].read?.understanding, 'solid');
+    assert.ok(!JSON.stringify(publicView(s)).includes('understanding'));
+  });
+
+  it('goes deeper once after a solid answer, then moves on', () => {
+    let s = startSession(set, 'm', 'v', 0);
+    s = addStudentTurn(set, s, 'a solid answer', 'voice', 1);
+    s = applyTutorReply(set, s, { say: 'What if the string were empty?', move: 'probe', read: read('solid') }, 2);
+    assert.strictEqual(s.progress.q1.probes, 1);
+    assert.strictEqual(s.questionIndex, 0);
+    s = addStudentTurn(set, s, 'then the loop never runs', 'voice', 3);
+    s = applyTutorReply(set, s, { say: 'And with one character?', move: 'probe', read: read('solid') }, 4);
+    assert.strictEqual(s.questionIndex, 1, 'a second probe becomes "next"');
+  });
+
+  it('notices when a later question was answered early, and counts what was said for it', () => {
+    let s = startSession(set, 'm', 'v', 0);
+    s = addStudentTurn(set, s, 'I also used a loop to the middle for the swap', 'voice', 1);
+    s = applyTutorReply(set, s, { say: 'Thanks.', move: 'next', read: read('partial', ['q3', 'q1', 'zz']) }, 2);
+    assert.deepStrictEqual(s.turns[s.turns.length - 2].read?.covers, ['q3'], 'only later planned questions count');
+    s = addStudentTurn(set, s, 'second answer', 'voice', 3);
+    s = applyTutorReply(set, s, { say: 'Thanks.', move: 'next', read: read('partial', ['q3']) }, 4);
+    assert.deepStrictEqual(s.turns[s.turns.length - 2].read?.covers, [], 'a repeated claim does not attach another turn');
+    const ask = s.turns[s.turns.length - 1];
+    assert.strictEqual(ask.questionId, 'q3');
+    assert.match(ask.text, /^Question 3 of 4\. You touched on this earlier/);
+    s = addStudentTurn(set, s, 'nothing to add', 'voice', 5);
+    const answers = answersFromSession(set, closeSession(set, s, 'student', 6), 7);
+    assert.strictEqual(
+      answers.answers.find((a) => a.questionId === 'q3')?.text,
+      '(Said during question 1:) I also used a loop to the middle for the swap\nnothing to add'
+    );
+    assert.strictEqual(answers.conversations?.find((c) => c.questionId === 'q3')?.saidEarlier?.[0].duringQuestionId, 'q1');
+  });
+
+  it('asks one extra question after the planned ones, shows its code, and saves its answer', () => {
+    const extra = adaptiveQuestion(set);
+    assert.strictEqual(extra.excerpts[0].label, 'reverse.c, lines 12-14');
+    let s = startSession(set, 'm', 'v', 0);
+    for (let i = 0; i < 4; i++) {
+      s = addStudentTurn(set, s, `answer ${i + 1}`, 'voice', i);
+      s = applyTutorReply(set, s, { say: 'Thanks.', move: 'next', read: read('partial') }, i, i === 3 ? extra : null);
+    }
+    assert.strictEqual(s.status, 'active');
+    assert.strictEqual(s.questionIndex, 4);
+    const view = publicView(s);
+    assert.deepStrictEqual(Object.keys(view.extraQuestions[0]).sort(), ['excerpts', 'id', 'text', 'type']);
+    s = addStudentTurn(set, s, 'the middle character stays', 'voice', 9);
+    s = applyTutorReply(set, s, { say: 'Thanks.', move: 'next', read: read('solid') }, 10, extra);
+    assert.strictEqual(s.status, 'finished', 'only one extra question');
+    const answers = answersFromSession(set, s, 11);
+    assert.strictEqual(answers.answers.length, 5);
+    assert.strictEqual(answers.adaptiveQuestions?.length, 1);
+  });
+
+  it('checks the extra question like a planned one', () => {
+    const base = {
+      id: 'a1',
+      code: [{ name: 'reverse.c', content: CODE.toString('utf-8') }],
+      moments: record().moments,
+      recordedMs: record().recording.recordedMs,
+      asked: set.questions,
+      model: 'm',
+      promptVersion: 'adaptive-v1'
+    };
+    const problems = (change: object) => checkAdaptiveQuestion({ ...ADAPTIVE_OUTPUT, ...change }, base).problems.join(' ');
+    assert.match(problems({ code_ref: { file: 'reverse.c', start_line: 12, end_line: 400 } }), /not in reverse\.c/);
+    assert.match(problems({ question: 'Why does `quicksort_helper` recurse here?' }), /quicksort_helper/);
+    assert.match(problems({ question: set.questions[2].text }), /repeats/);
+    assert.match(problems({ question: 'What happens when i == j on these lines?' }), /code symbols/);
+    assert.match(problems({ type: 'process', moment_id: 'nope' }), /moment_id/);
+    assert.match(problems({ focus: 'grade' }), /focus/);
+  });
+
+  it('gives the tutor the earlier answers, its reads and the questions still to come', () => {
+    let s = startSession(set, 'm', 'v', 0);
+    s = addStudentTurn(set, s, 'first answer', 'voice', 1);
+    s = applyTutorReply(set, s, { say: 'Thanks.', move: 'next', read: { understanding: 'partial', gap: 'no why', covers: [] } }, 2);
+    s = addStudentTurn(set, s, 'second answer', 'voice', 3);
+    const prompt = buildTutorPrompt(tutorContext(set, s, { assignmentTitle: 'A3', code: [{ name: 'reverse.c', content: CODE.toString('utf-8') }], moments: record().moments }));
+    assert.match(prompt.user, /Question 1: .*\n {2}Student said: first answer\n {2}your read: partial \(no why\)/);
+    assert.match(prompt.user, /q3 \(question 3\):/);
+    assert.ok(!/q2 \(question 2\)/.test(prompt.user), 'the current question is not listed as still to come');
+    assert.match(prompt.user, /probe 1 of 1 left/);
+    assert.match(prompt.system, /"probe": the answer is solid/);
+    const adaptive = buildAdaptivePrompt({
+      assignmentTitle: 'A3',
+      code: [{ name: 'reverse.c', content: CODE.toString('utf-8') }],
+      moments: record().moments,
+      discussed: [{ question: set.questions[0], number: 1, turns: s.turns.filter((t) => t.questionId === 'q1'), hints: 0 }]
+    });
+    assert.match(adaptive.system, /"inconsistency"/);
+    assert.match(adaptive.user, /Tutor's last read: partial \(no why\)/);
+  });
+
+  it('ends normally when no usable extra question comes back', async () => {
+    useBackend(new MemoryBackend());
+    try {
+      const rec = { ...record(), id: 'voice-adaptive', questionsCloseAt: Date.now() + 3600_000 };
+      await saveSubmission(rec, { name: 'x.codelapse', bytes: new Uint8Array([1]) }, [{ name: 'reverse.c', bytes: CODE }]);
+      const own = await questionSet(rec);
+      await saveQuestionSet(rec.id, own);
+      await startVoice(rec.id);
+      for (let i = 0; i < 3; i++) await studentTurn(rec.id, `answer ${i}`, 'typed', null, scriptedTutor([said('Thanks.', 'next')]));
+      const tutor = scriptedTutor([said('Thanks.', 'next')], [{ ...ADAPTIVE_OUTPUT, question: 'Why `nope_name`?' }, new Error('timeout')]);
+      const s = await studentTurn(rec.id, 'answer 3', 'typed', null, tutor);
+      assert.strictEqual(s.status, 'finished');
+      assert.strictEqual(tutor.adaptivePrompts.length, 2);
+      assert.match(tutor.adaptivePrompts[1].user, /could not be used/);
+      assert.ok(s.adaptiveLog?.[1].fallback);
+      assert.strictEqual((await getAnswers(rec.id))?.answers.length, 4);
+    } finally {
+      useBackend(null);
+    }
+  });
+});
+
 describe('voice check: answer review', () => {
   it('shows the reviewer the conversation and how to weigh hints, only for voice answers', async () => {
     const rec = record();
@@ -229,6 +410,17 @@ describe('voice check: answer review', () => {
     assert.match(voice.system, /given out loud/);
     assert.ok(voice.user.includes('<conversation hints="1" follow_ups="0">'));
     assert.ok(voice.user.includes('Tutor (hint): What did the build say?'));
+    const extra = adaptiveQuestion(set);
+    let t = startSession(set, 'm', 'v', 0);
+    t = addStudentTurn(set, t, 'it swaps until the middle', 'voice', 1);
+    t = applyTutorReply(set, t, { say: 'What if it were empty?', move: 'probe', read: { understanding: 'solid', gap: 'SECRET-GAP', covers: [] } }, 2);
+    const withExtra = answersFromSession(set, closeSession(set, t, 'student', 3), 4);
+    const adaptiveSet = { ...withExtra, adaptiveQuestions: [extra], answers: [...withExtra.answers, { questionId: 'a1', text: 'it stays put' }] };
+    const merged = buildEvaluatorPrompt({ ...context, questions: { ...set, questions: [...set.questions, extra] }, answers: adaptiveSet });
+    assert.ok(merged.user.includes('<question id="a1" type="code" origin="adaptive" focus="gap">'));
+    assert.ok(merged.user.includes('Tutor (asked a harder question): What if it were empty?'));
+    assert.ok(!merged.user.includes('SECRET-GAP'), "the tutor's private read is not shown to the reviewer");
+    assert.match(merged.user, /Review all 5 answers/);
     const written = buildEvaluatorPrompt({ ...context, answers: { submittedAt: 1, answers: answers.answers } });
     assert.ok(!written.system.includes('given out loud'));
     assert.ok(!written.user.includes('<conversation'));
@@ -320,10 +512,7 @@ describe('voice check: running a conversation', () => {
     const again = await startVoice(rec.id);
     assert.strictEqual(again.turns.length, 1, 'starting twice returns the same conversation');
 
-    const tutor = scriptedTutor([
-      { say: 'Write if (x) { y; } there.', move: 'hint' },
-      { say: 'What did the compiler point at?', move: 'hint' }
-    ]);
+    const tutor = scriptedTutor([said('Write if (x) { y; } there.', 'hint', 'none'), said('What did the compiler point at?', 'hint', 'none')]);
     let s = await studentTurn(rec.id, 'I forget', 'voice', { at: 1, model: 'w', ms: 5, audioBytes: 100, chars: 8 }, tutor);
     assert.strictEqual(tutor.prompts.length, 2);
     assert.match(tutor.prompts[1].user, /could not be used/);
@@ -331,13 +520,23 @@ describe('voice check: running a conversation', () => {
     assert.strictEqual(s.log.length, 2);
     assert.strictEqual(s.transcriptions[0].questionId, set.questions[0].id);
 
-    for (let i = 0; i < 4; i++) {
-      s = await studentTurn(rec.id, `my answer ${i}`, 'typed', null, scriptedTutor([{ say: 'Thanks.', move: 'next' }]));
+    for (let i = 0; i < 3; i++) {
+      s = await studentTurn(rec.id, `my answer ${i}`, 'typed', null, scriptedTutor([said('Thanks.', 'next')]));
     }
+    const last = scriptedTutor([said('Thanks.', 'next')], [ADAPTIVE_OUTPUT]);
+    s = await studentTurn(rec.id, 'my answer 3', 'typed', null, last);
+    assert.strictEqual(s.status, 'active', 'an extra question follows the planned ones');
+    assert.strictEqual(s.adaptiveQuestions?.[0].id, 'a1');
+    assert.match(s.turns[s.turns.length - 1].text, /^One more question, based on what you have told me\. Earlier you said/);
+    assert.ok(last.adaptivePrompts[0].user.includes('Student: my answer 0'), 'the extra question is written from the answers');
+    assert.strictEqual(s.adaptiveLog?.length, 1);
+    s = await studentTurn(rec.id, 'the middle one stays put', 'voice', null, scriptedTutor([said('Thanks.', 'next', 'solid')]));
     assert.strictEqual(s.status, 'finished');
     const answers = await getAnswers(rec.id);
     assert.strictEqual(answers?.mode, 'voice');
     assert.strictEqual(answers?.answers[0].text, 'I forget\nmy answer 0');
+    assert.strictEqual(answers?.answers.find((a) => a.questionId === 'a1')?.text, 'the middle one stays put');
+    assert.strictEqual(answers?.adaptiveQuestions?.[0].adaptive?.focus, 'gap');
     assert.strictEqual((await getEvaluation(rec.id))?.status, 'pending', 'the review is queued like written answers');
     await assert.rejects(studentTurn(rec.id, 'late', 'typed', null, scriptedTutor([])), /already submitted/);
   });
@@ -353,7 +552,7 @@ describe('voice check: running a conversation', () => {
 
   it('lets the student end early, saving what they said', async () => {
     await startVoice(rec.id);
-    await studentTurn(rec.id, 'first thought', 'voice', null, scriptedTutor([{ say: 'Thanks.', move: 'next' }]));
+    await studentTurn(rec.id, 'first thought', 'voice', null, scriptedTutor([said('Thanks.', 'next')]));
     const s = await finishVoice(rec.id);
     assert.strictEqual(s.endedBy, 'student');
     const answers = await getAnswers(rec.id);

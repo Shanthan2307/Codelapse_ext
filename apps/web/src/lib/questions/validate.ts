@@ -110,7 +110,7 @@ export function codeExcerpt(file: string, lines: string[], startLine: number, en
   };
 }
 
-function momentExcerpts(moment: Moment): QuestionExcerpt[] {
+export function momentExcerpts(moment: Moment): QuestionExcerpt[] {
   const excerpts: QuestionExcerpt[] = [];
   const where = moment.filePath ? ` (${moment.filePath})` : '';
   if (moment.before) excerpts.push({ label: `Before${where}`, code: moment.before });

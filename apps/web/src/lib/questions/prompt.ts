@@ -62,7 +62,7 @@ export function sessionTime(ms: number): string {
   return minutes > 0 ? `${minutes} min ${String(seconds % 60).padStart(2, '0')} s` : `${seconds} s`;
 }
 
-function describeMoment(m: Moment): string {
+export function describeMoment(m: Moment): string {
   const lines = [
     `<moment id="${m.id}" kind="${m.kind}">`,
     `when: ${sessionTime(m.at)} into session ${m.sessionIndex + 1}`,

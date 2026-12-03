@@ -1,7 +1,6 @@
 import OpenAI from 'openai';
 import { z } from 'zod';
 import { FEATHERLESS_BASE_URL, parseWithFeatherless } from '../ai/featherless';
-import type { TutorMove } from './types';
 
 /**
  * The tutor must answer while the student waits, so each request gets a short
@@ -23,17 +22,33 @@ export function tutorModelName(): string {
 }
 
 export const tutorReplySchema = z.object({
+  understanding: z.enum(['solid', 'partial', 'unclear', 'none']),
+  gap: z.string(),
+  covers: z.array(z.string()),
   say: z.string(),
-  move: z.enum(['follow_up', 'clarify', 'hint', 'next'])
+  move: z.enum(['probe', 'follow_up', 'clarify', 'hint', 'next'])
 });
+
+export const adaptiveQuestionSchema = z.object({
+  focus: z.enum(['inconsistency', 'gap', 'stretch']),
+  type: z.enum(['process', 'code']),
+  moment_id: z.string().nullable(),
+  code_ref: z.object({ file: z.string(), start_line: z.number(), end_line: z.number() }).nullable(),
+  concept: z.string(),
+  question: z.string(),
+  rationale: z.string(),
+  strong_answer_points: z.array(z.string())
+});
+
+type Usage = { inputTokens: number; outputTokens: number };
 
 export interface TutorModel {
   readonly provider: 'featherless';
   readonly model: string;
-  reply(prompt: { system: string; user: string }): Promise<{
-    output: { say: string; move: TutorMove };
-    usage?: { inputTokens: number; outputTokens: number };
-  }>;
+  /** The reply to the student's latest turn, with the tutor's read of it. */
+  reply(prompt: { system: string; user: string }): Promise<{ output: z.infer<typeof tutorReplySchema>; usage?: Usage }>;
+  /** The one extra question written from the student's answers. */
+  adaptiveQuestion(prompt: { system: string; user: string }): Promise<{ output: z.infer<typeof adaptiveQuestionSchema>; usage?: Usage }>;
 }
 
 export class TutorModelError extends Error {}
@@ -58,5 +73,9 @@ export class FeatherlessTutorModel implements TutorModel {
 
   reply(prompt: { system: string; user: string }) {
     return parseWithFeatherless(this.client, this.model, tutorReplySchema, 'tutor_reply', prompt, (m) => new TutorModelError(m));
+  }
+
+  adaptiveQuestion(prompt: { system: string; user: string }) {
+    return parseWithFeatherless(this.client, this.model, adaptiveQuestionSchema, 'adaptive_question', prompt, (m) => new TutorModelError(m));
   }
 }

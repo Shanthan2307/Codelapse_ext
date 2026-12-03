@@ -1,3 +1,4 @@
+import { allQuestions } from '../questions/answers';
 import { findAssignment } from '../course';
 import { getAnswers, getEvaluation, getQuestionSet, getSubmission, readAllSubmittedCode, saveEvaluation } from '../store';
 import { evaluateAnswers } from './evaluate';
@@ -58,7 +59,8 @@ export async function runEvaluation(id: string): Promise<void> {
     }
     const set = await evaluateAnswers(
       {
-        questions,
+        // The planned questions plus any the voice tutor added from the student's answers.
+        questions: { ...questions, questions: allQuestions(questions, answers) },
         answers,
         moments: record.moments,
         code: await readAllSubmittedCode(record),

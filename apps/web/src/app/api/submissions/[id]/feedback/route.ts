@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { getQuestionSet, getSubmission } from '@/lib/store';
+import { getAnswers, getQuestionSet, getSubmission } from '@/lib/store';
+import { allQuestions } from '@/lib/questions/answers';
 import { FeedbackError, emptyFeedback, getFeedback, saveFeedback, validateFeedback } from '@/lib/research/feedback';
 
 export const runtime = 'nodejs';
@@ -29,8 +30,9 @@ export async function PUT(request: Request, { params }: Params): Promise<NextRes
     return NextResponse.json({ error: 'The feedback could not be read.' }, { status: 400 });
   }
   try {
-    const questions = await getQuestionSet(id);
-    const feedback = validateFeedback(body, questions?.questions.map((q) => q.id) ?? []);
+    const [questions, answers] = await Promise.all([getQuestionSet(id), getAnswers(id)]);
+    // Questions the voice tutor added can be rated like the planned ones.
+    const feedback = validateFeedback(body, questions ? allQuestions(questions, answers).map((q) => q.id) : []);
     await saveFeedback(id, feedback);
     return NextResponse.json(feedback);
   } catch (err) {

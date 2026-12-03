@@ -2451,3 +2451,20 @@ pre.compare-code:not(:has(.compare-line)) {
   font-size: var(--t-sm);
   font-weight: 500;
 }
+
+/* Adaptive questioning: the tutor's extra question and its private reads (instructor only). */
+.badge-adaptive {
+  background: var(--c-warn-soft);
+  color: var(--c-warn);
+}
+.voice-turn-read {
+  display: block;
+  margin-bottom: 2px;
+  font-size: 0.78rem;
+  font-style: italic;
+  color: var(--c-muted);
+}
+.voice-turn-read.read-solid { color: var(--c-ok); }
+.voice-turn-read.read-partial { color: var(--c-warn); }
+.voice-turn-read.read-none,
+.voice-turn-read.read-unclear { color: var(--c-error); }

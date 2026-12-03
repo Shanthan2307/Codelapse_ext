@@ -25,7 +25,14 @@ const NO_ANSWER = '(No answer given.)';
 
 export interface VoiceAnswers {
   answers: { questionId: string; text: string }[];
+  /** Every question asked, including any the tutor added from the student's answers. */
+  questions: StudentQuestion[];
   submittedAt: number;
+}
+
+/** The planned questions, then any the tutor added during the conversation. */
+function askedQuestions(questions: StudentQuestion[], session: VoicePublic | null): StudentQuestion[] {
+  return [...questions, ...(session?.extraQuestions ?? [])];
 }
 
 function answersOf(session: VoicePublic, questions: StudentQuestion[]): { questionId: string; text: string }[] {
@@ -125,7 +132,8 @@ export function VoiceCheck({
     (final: VoicePublic) => {
       setPhase('finished');
       levelRef.current = 0;
-      onFinished({ answers: answersOf(final, questions), submittedAt: Date.now() });
+      const asked = askedQuestions(questions, final);
+      onFinished({ answers: answersOf(final, asked), questions: asked, submittedAt: Date.now() });
     },
     [onFinished, questions]
   );
@@ -463,8 +471,10 @@ export function VoiceCheck({
   // ---- Rendering ----
 
   const total = questions.length;
-  const index = Math.min(session?.questionIndex ?? 0, total - 1);
-  const question = questions[index];
+  const asked = askedQuestions(questions, session);
+  const index = Math.min(session?.questionIndex ?? 0, asked.length - 1);
+  const question = asked[index];
+  const extra = index >= total;
   const remaining = now === null ? null : closesAt - now;
   const lastTutor = session ? session.turns.slice(latestTutorStart(session)).map((t) => t.text).join(' ') : '';
   const lastStudent = session ? [...session.turns].reverse().find((t) => t.role === 'student') : undefined;
@@ -481,7 +491,8 @@ export function VoiceCheck({
           <div>
             <h2>Talk through your work</h2>
             <p className="muted">
-              A short spoken conversation about your {total} questions, with an AI tutor. Usually about ten minutes.
+              A short spoken conversation about your {total} questions, with an AI tutor, and maybe one more based on your
+              answers. Usually about ten minutes.
             </p>
           </div>
         </div>
@@ -530,7 +541,7 @@ export function VoiceCheck({
           <strong>Voice check</strong>
         </div>
         <div className="voice-chips">
-          <span className="voice-chip">{phase === 'finished' ? 'Done' : `Question ${index + 1} of ${total}`}</span>
+          <span className="voice-chip">{phase === 'finished' ? 'Done' : extra ? 'One more question' : `Question ${index + 1} of ${total}`}</span>
           {phase !== 'finished' && (
             <span className="voice-chip" role="timer">
               Time left {remaining === null ? '–' : timeLeft(remaining)}

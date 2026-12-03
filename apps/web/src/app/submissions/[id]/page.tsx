@@ -29,7 +29,7 @@ export default async function SubmissionPage({ params }: { params: Promise<{ id:
   const questions: QuestionsState = {
     status: set?.status ?? 'pending',
     closesAt: submission.questionsCloseAt,
-    questions: set?.status === 'ready' ? studentView(set) : [],
+    questions: set?.status === 'ready' ? studentView(set, answers) : [],
     answered: answers !== null,
     answers: answers?.answers ?? [],
     answeredAt: answers?.submittedAt,

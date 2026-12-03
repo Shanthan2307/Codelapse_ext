@@ -2,6 +2,7 @@ import type { MomentKind } from '@codelapse/core';
 import { getAuthorship } from '../authorship';
 import { getExternalAiCheck } from '../aidetect/run';
 import { getAnswers, getEvaluation, getQuestionSet, latestSubmissions } from '../store';
+import { allQuestions } from '../questions/answers';
 import { getFeedback } from './feedback';
 import { participantId } from './pseudonym';
 import type { CsvValue } from './csv';
@@ -65,6 +66,22 @@ export interface AnswerRow extends Record<string, CsvValue> {
   question_type: string;
   concept: string;
   cites_moment_kind: string;
+  /** planned (one of the four written after upload) or adaptive (added by the voice tutor from the answers). */
+  question_origin: string;
+  /** For adaptive questions: gap, inconsistency or stretch. */
+  adaptive_focus: string;
+  /** written or voice. */
+  answer_mode: string;
+  /** Voice answers only: what the tutor did on this question. */
+  tutor_hints: number | null;
+  tutor_follow_ups: number | null;
+  tutor_probes: number | null;
+  /**
+   * Voice answers only: the strongest of the tutor's private reads on this
+   * question (solid, partial, unclear, none). The last read is often of "that's
+   * all", so the strongest one says more about what the student showed.
+   */
+  tutor_best_read: string;
   generator_model: string;
   generator_prompt: string;
   minutes_to_answers: number | null;
@@ -109,9 +126,13 @@ export const SUBMISSION_COLUMNS: (keyof SubmissionRow & string)[] = [
   'external_ai_probability'
 ];
 
+/** The tutor's reads, strongest first. */
+const READ_ORDER = ['solid', 'partial', 'unclear', 'none'] as const;
+
 export function answerColumns(includeText: boolean): (keyof AnswerRow & string)[] {
   return [
     'participant', 'assignment', 'question', 'question_type', 'concept', 'cites_moment_kind',
+    'question_origin', 'adaptive_focus', 'answer_mode', 'tutor_hints', 'tutor_follow_ups', 'tutor_probes', 'tutor_best_read',
     'generator_model', 'generator_prompt', 'minutes_to_answers', 'answer_chars', 'answer_words',
     ...(includeText ? (['answer_text'] as const) : []),
     'evaluator_model', 'evaluator_prompt', 'addresses_question', 'score_specificity', 'score_consistency',
@@ -182,8 +203,12 @@ export async function buildResearchExport(assignmentId: string, options: Researc
 
     if (!questionSet || questionSet.status !== 'ready' || !answerSet) continue;
     const momentKind = new Map(record.moments.map((m) => [m.id, m.kind]));
-    for (const question of questionSet.questions) {
+    const conversations = new Map((answerSet.conversations ?? []).map((c) => [c.questionId, c]));
+    for (const question of allQuestions(questionSet, answerSet)) {
       const answer = answerSet.answers.find((a) => a.questionId === question.id);
+      const conversation = conversations.get(question.id);
+      const reads = (conversation?.turns ?? []).flatMap((t) => (t.read ? [t.read.understanding] : []));
+      const bestRead = READ_ORDER.find((level) => reads.includes(level)) ?? '';
       if (!answer) continue;
       const review = reviewed ? evaluation.evaluations.find((e) => e.questionId === question.id) : undefined;
       const rating = feedback?.answers[question.id];
@@ -195,8 +220,15 @@ export async function buildResearchExport(assignmentId: string, options: Researc
         question_type: question.type,
         concept: question.concept,
         cites_moment_kind: question.momentId ? (momentKind.get(question.momentId) ?? '') : '',
-        generator_model: questionSet.model,
-        generator_prompt: questionSet.promptVersion,
+        question_origin: question.adaptive ? 'adaptive' : 'planned',
+        adaptive_focus: question.adaptive?.focus ?? '',
+        answer_mode: answerSet.mode ?? 'written',
+        tutor_hints: conversation ? conversation.hints : null,
+        tutor_follow_ups: conversation ? conversation.followUps : null,
+        tutor_probes: conversation ? (conversation.probes ?? 0) : null,
+        tutor_best_read: bestRead,
+        generator_model: question.adaptive?.model ?? questionSet.model,
+        generator_prompt: question.adaptive?.promptVersion ?? questionSet.promptVersion,
         minutes_to_answers: minutesToAnswers,
         answer_chars: answer.text.length,
         answer_words: words(answer.text),

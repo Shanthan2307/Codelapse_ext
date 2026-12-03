@@ -107,10 +107,35 @@ select
   q.value ->> 'rationale'                  as rationale,
   q.value -> 'strongAnswerPoints'          as strong_answer_points,
   d.data ->> 'model'                       as generator_model,
-  d.data ->> 'promptVersion'               as prompt_version
+  d.data ->> 'promptVersion'               as prompt_version,
+  'planned'::text                          as origin,
+  null::text                               as adaptive_focus
 from public.submission_docs d
 cross join lateral jsonb_array_elements(coalesce(d.data -> 'questions', '[]')) with ordinality as q(value, position)
-where d.kind = 'questions';
+where d.kind = 'questions'
+union all
+-- Questions the voice tutor added from the student's answers; they are stored with the answers.
+select
+  d.submission_id,
+  (coalesce((select jsonb_array_length(p.data -> 'questions') from public.submission_docs p
+             where p.submission_id = d.submission_id and p.kind = 'questions'), 0) + q.position)::int,
+  q.value ->> 'id',
+  q.value ->> 'type',
+  q.value ->> 'concept',
+  q.value ->> 'text',
+  q.value ->> 'momentId',
+  q.value -> 'codeRef' ->> 'file',
+  (q.value -> 'codeRef' ->> 'startLine')::int,
+  (q.value -> 'codeRef' ->> 'endLine')::int,
+  q.value ->> 'rationale',
+  q.value -> 'strongAnswerPoints',
+  q.value -> 'adaptive' ->> 'model',
+  q.value -> 'adaptive' ->> 'promptVersion',
+  'adaptive'::text,
+  q.value -> 'adaptive' ->> 'focus'
+from public.submission_docs d
+cross join lateral jsonb_array_elements(coalesce(d.data -> 'adaptiveQuestions', '[]')) with ordinality as q(value, position)
+where d.kind = 'answers';
 
 create or replace view public.v_answers with (security_invoker = true) as
 select
@@ -119,7 +144,8 @@ select
   a.value ->> 'text'                                           as text,
   length(a.value ->> 'text')                                   as chars,
   coalesce(array_length(regexp_split_to_array(btrim(a.value ->> 'text'), '\s+'), 1), 0) as words,
-  to_timestamp((d.data ->> 'submittedAt')::double precision / 1000) as submitted_at
+  to_timestamp((d.data ->> 'submittedAt')::double precision / 1000) as submitted_at,
+  coalesce(d.data ->> 'mode', 'written')                       as mode
 from public.submission_docs d
 cross join lateral jsonb_array_elements(coalesce(d.data -> 'answers', '[]')) as a(value)
 where d.kind = 'answers';

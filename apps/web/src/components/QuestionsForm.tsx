@@ -230,7 +230,14 @@ export function QuestionsForm({
           initialSession={voice.session}
           onUseWriting={() => setMode('written')}
           onFinished={(result) =>
-            setState((s) => ({ ...s, answered: true, answers: result.answers, answeredAt: result.submittedAt, answerMode: 'voice' }))
+            setState((s) => ({
+              ...s,
+              answered: true,
+              questions: result.questions,
+              answers: result.answers,
+              answeredAt: result.submittedAt,
+              answerMode: 'voice'
+            }))
           }
         />
       </>

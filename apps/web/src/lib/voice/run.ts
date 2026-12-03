@@ -5,21 +5,25 @@ import { backend } from '../storage';
 import { SAFE_ID } from '../storage/types';
 import { getAnswers, getQuestionSet, getSubmission, readAllSubmittedCode, saveAnswers } from '../store';
 import type { SubmissionRecord } from '../types';
-import { buildTutorPrompt, TUTOR_PROMPT_VERSION } from './prompt';
+import type { GeneratedQuestion } from '../questions/types';
+import { ADAPTIVE_PROMPT_VERSION, buildAdaptivePrompt, buildTutorPrompt, TUTOR_PROMPT_VERSION, type TutorContext } from './prompt';
 import {
   addStudentTurn,
   answersFromSession,
   applyTutorReply,
   closeSession,
   currentQuestion,
+  effectiveReply,
   LIMITS,
+  sessionQuestions,
   startSession,
   turnsFor,
-  VoiceError
+  VoiceError,
+  wantsAdaptiveQuestion
 } from './session';
 import { FeatherlessTutorModel, tutorModelName, type TutorModel } from './tutor';
-import type { TranscriptionRecord, TutorAttempt, VoiceSession } from './types';
-import { checkTutorReply, fallbackReply } from './validate';
+import type { QuestionProgress, TranscriptionRecord, TutorAttempt, TutorMove, TutorRead, VoiceSession, VoiceTurn } from './types';
+import { checkAdaptiveQuestion, checkTutorReply, fallbackReply } from './validate';
 
 const MAX_ATTEMPTS = 2;
 /** Sessions are written with a version check, so two quick requests cannot both apply. */
@@ -101,24 +105,13 @@ export async function studentTurn(
 
   const assignment = findAssignment(record.assignmentId);
   const code = await readAllSubmittedCode(record);
+  const base = { assignmentTitle: assignment?.title ?? record.assignmentId, language: assignment?.language, code, moments: record.moments };
+  const context = tutorContext(set, session, base);
   const log: TutorAttempt[] = [];
-  let reply: { say: string; move: 'follow_up' | 'clarify' | 'hint' | 'next' } | null = null;
+  let reply: { say: string; move: TutorMove; read?: TutorRead } | null = null;
   let problems: string[] = [];
   for (let attempt = 1; attempt <= MAX_ATTEMPTS && !reply; attempt++) {
-    const prompt = buildTutorPrompt(
-      {
-        assignmentTitle: assignment?.title ?? record.assignmentId,
-        language: assignment?.language,
-        code,
-        moments: record.moments,
-        question,
-        questionNumber: session.questionIndex + 1,
-        questionCount: set.questions.length,
-        turns: turnsFor(session, question.id),
-        progress: session.progress[question.id]
-      },
-      problems
-    );
+    const prompt = buildTutorPrompt(context, problems);
     const entry: TutorAttempt = { at: Date.now(), questionId: question.id, system: prompt.system, user: prompt.user, output: null, validationErrors: [], ms: 0 };
     log.push(entry);
     const started = Date.now();
@@ -129,7 +122,7 @@ export async function studentTurn(
       entry.usage = result.usage;
       const checked = checkTutorReply(result.output, question);
       entry.validationErrors = checked.problems;
-      if (checked.problems.length === 0) reply = { say: checked.say, move: checked.move };
+      if (checked.problems.length === 0) reply = { say: checked.say, move: checked.move, read: checked.read };
       problems = checked.problems;
     } catch (err) {
       entry.ms = Date.now() - started;
@@ -138,16 +131,120 @@ export async function studentTurn(
     }
   }
   if (!reply) {
-    reply = fallbackReply(session.progress[question.id].followUps < LIMITS.followUps);
+    reply = fallbackReply((session.progress[question.id]?.followUps ?? 0) < LIMITS.followUps);
     log[log.length - 1].fallback = true;
   }
 
-  session = applyTutorReply(set, { ...session, log: [...session.log, ...log] }, reply, Date.now());
+  // Moving past the last question: write one more, from how the student answered.
+  let adaptive: GeneratedQuestion | null = null;
+  let adaptiveLog: TutorAttempt[] = [];
+  if (effectiveReply(set, session, reply).move === 'next' && wantsAdaptiveQuestion(set, session)) {
+    const tutorTurn: VoiceTurn = { role: 'tutor', questionId: question.id, text: reply.say, at: Date.now(), kind: 'next', ...(reply.read ? { read: reply.read } : {}) };
+    ({ question: adaptive, log: adaptiveLog } = await writeAdaptiveQuestion(set, { ...session, turns: [...session.turns, tutorTurn] }, base, record.recording.recordedMs, model));
+  }
+
+  session = applyTutorReply(
+    set,
+    { ...session, log: [...session.log, ...log], adaptiveLog: [...(session.adaptiveLog ?? []), ...adaptiveLog] },
+    reply,
+    Date.now(),
+    adaptive
+  );
   await save(id, session, stored.version);
   if (session.status === 'finished') {
     await submitAnswers(id, set, session, Date.now());
   }
   return session;
+}
+
+type BaseContext = Pick<TutorContext, 'assignmentTitle' | 'language' | 'code' | 'moments'>;
+
+function progressOf(session: VoiceSession, questionId: string): QuestionProgress {
+  const stored: Partial<QuestionProgress> = session.progress[questionId] ?? {};
+  return { followUps: 0, hints: 0, clarifications: 0, probes: 0, studentTurns: 0, ...stored };
+}
+
+function lastRead(turns: VoiceTurn[]): TutorRead | undefined {
+  return [...turns].reverse().find((t) => t.read)?.read;
+}
+
+/**
+ * What the tutor sees for the current question: the conversation about it,
+ * a short account of the questions already discussed (what the student said
+ * and how it read them), and the planned questions still to come.
+ */
+export function tutorContext(set: QuestionSet, session: VoiceSession, base: BaseContext): TutorContext {
+  const questions = sessionQuestions(set, session);
+  const index = Math.min(session.questionIndex, questions.length - 1);
+  const question = questions[index];
+  return {
+    ...base,
+    question,
+    questionNumber: index + 1,
+    questionCount: set.questions.length,
+    turns: turnsFor(session, question.id),
+    progress: progressOf(session, question.id),
+    earlier: questions.slice(0, index).map((q, i) => {
+      const turns = turnsFor(session, q.id);
+      return {
+        number: i + 1,
+        text: q.text,
+        studentSaid: turns.filter((t) => t.role === 'student').map((t) => t.text),
+        read: lastRead(turns),
+        hints: progressOf(session, q.id).hints
+      };
+    }),
+    later: set.questions.slice(index + 1).map((q, k) => ({ id: q.id, number: index + 2 + k, text: q.text }))
+  };
+}
+
+/**
+ * Asks the tutor model for the extra question, checks it like the planned
+ * questions, and tries once more with the problems listed. Returns null (and
+ * the conversation simply ends) if no usable question comes back.
+ */
+async function writeAdaptiveQuestion(
+  set: QuestionSet,
+  session: VoiceSession,
+  base: BaseContext,
+  recordedMs: number,
+  model: TutorModel
+): Promise<{ question: GeneratedQuestion | null; log: TutorAttempt[] }> {
+  const asked = sessionQuestions(set, session);
+  const id = `a${(session.adaptiveQuestions?.length ?? 0) + 1}`;
+  const discussed = asked.map((q, i) => ({ question: q, number: i + 1, turns: turnsFor(session, q.id), hints: progressOf(session, q.id).hints }));
+  const log: TutorAttempt[] = [];
+  let problems: string[] = [];
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    const prompt = buildAdaptivePrompt({ ...base, discussed }, problems);
+    const entry: TutorAttempt = { at: Date.now(), questionId: id, system: prompt.system, user: prompt.user, output: null, validationErrors: [], ms: 0 };
+    log.push(entry);
+    const started = Date.now();
+    try {
+      const result = await model.adaptiveQuestion(prompt);
+      entry.ms = Date.now() - started;
+      entry.output = result.output;
+      entry.usage = result.usage;
+      const checked = checkAdaptiveQuestion(result.output, {
+        id,
+        code: base.code,
+        moments: base.moments,
+        recordedMs,
+        asked,
+        model: model.model,
+        promptVersion: ADAPTIVE_PROMPT_VERSION
+      });
+      entry.validationErrors = checked.problems;
+      if (checked.question) return { question: checked.question, log };
+      problems = checked.problems;
+    } catch (err) {
+      entry.ms = Date.now() - started;
+      entry.validationErrors = [`Request failed: ${err instanceof Error ? err.message : String(err)}`];
+      problems = [];
+    }
+  }
+  log[log.length - 1].fallback = true;
+  return { question: null, log };
 }
 
 /** The student ends the conversation early; what they said so far is saved as their answers. */

@@ -4,6 +4,14 @@ import type { AnswerConversation } from '../voice/types';
 
 export type QuestionType = 'process' | 'code';
 
+/**
+ * Why the voice tutor wrote an extra question during the conversation:
+ * - gap: an idea the student missed or only reached after a hint, asked from another angle;
+ * - inconsistency: something the student said that does not match the code or the recording;
+ * - stretch: everything was solid, so a harder question (an edge case or another design).
+ */
+export type AdaptiveFocus = 'gap' | 'inconsistency' | 'stretch';
+
 /** Code shown next to a question so the student can recall what they did. */
 export interface QuestionExcerpt {
   label: string;
@@ -35,6 +43,11 @@ export interface GeneratedQuestion {
   rationale: string;
   /** What a strong answer would likely cover: a hypothesis for the evaluator, not an answer key. */
   strongAnswerPoints: string[];
+  /**
+   * Set only on a question the voice tutor wrote during the conversation, from
+   * the student's earlier answers. The four planned questions never have it.
+   */
+  adaptive?: { focus: AdaptiveFocus; model: string; promptVersion: string };
 }
 
 /**
@@ -94,6 +107,11 @@ export interface AnswerSet {
   mode?: 'written' | 'voice';
   /** Voice checks only: the whole conversation about each question, including the tutor's hints. */
   conversations?: AnswerConversation[];
+  /**
+   * Voice checks only: questions the tutor added during the conversation, after
+   * the planned ones. Their answers are in `answers` like any other.
+   */
+  adaptiveQuestions?: GeneratedQuestion[];
 }
 
 export interface QuestionContext {
