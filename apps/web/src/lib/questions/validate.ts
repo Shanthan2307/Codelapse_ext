@@ -16,8 +16,10 @@ const EXCERPT_CONTEXT_LINES = 2;
 export function validateQuestions(
   output: GeneratorOutput,
   context: QuestionContext
-): { questions: GeneratedQuestion[]; problems: string[] } {
+): { questions: GeneratedQuestion[]; problems: string[]; styleProblems: string[] } {
   const problems: string[] = [];
+  /** Wording problems: worth one more try, but not worth leaving the student without questions. */
+  const styleProblems: string[] = [];
   const plan = planQuestions(context.record.moments.length);
   const moments = new Map(context.record.moments.map((m) => [m.id, m]));
   const files = new Map(context.code.map((f) => [f.name, f.content.split(/\r?\n/)]));
@@ -45,7 +47,7 @@ export function validateQuestions(
     if (text.length > MAX_QUESTION_CHARS) problems.push(`${label} is too long; keep it under 60 words.`);
     if (texts.has(text.toLowerCase())) problems.push(`${label} repeats another question.`);
     problems.push(...groundingProblems(label, text, knownText, context.record.recording.recordedMs));
-    problems.push(...wordingProblems(label, text));
+    styleProblems.push(...wordingProblems(label, text));
     texts.add(text.toLowerCase());
     if (/\bmoment\b|\bm-\w+-s\d|-t\d{3,}/i.test(text)) {
       problems.push(`${label} mentions a moment id or "moment"; refer to what happened instead.`);
@@ -69,7 +71,7 @@ export function validateQuestions(
       } else if (ref.start_line < 1 || ref.end_line < ref.start_line || ref.end_line > lines.length) {
         problems.push(`${label} cites lines ${ref.start_line}-${ref.end_line}, which are not in ${ref.file}.`);
       } else {
-        problems.push(...citedLinesProblems(label, text, lines, ref.start_line, ref.end_line));
+        styleProblems.push(...citedLinesProblems(label, text, lines, ref.start_line, ref.end_line));
         const key = `${ref.file}:${ref.start_line}-${ref.end_line}`;
         if (usedRanges.includes(key)) problems.push(`${label} asks about the same lines as another question.`);
         usedRanges.push(key);
@@ -93,7 +95,7 @@ export function validateQuestions(
     };
   });
 
-  return { questions, problems };
+  return { questions, problems, styleProblems };
 }
 
 /**
@@ -144,9 +146,11 @@ export function wordingProblems(label: string, text: string): string[] {
 /** Words that are part of the language or plain English, not names the student chose. */
 const NOT_NAMES = new Set(
   (
-    'and are as assert bool boolean break case catch char class const continue def default del do double elif else ' +
-    'except false finally float for from if import in int is lambda len list long main none not null or pass print ' +
-    'printf private public raise range return self static str string struct switch this true try void while with yield'
+    'and are as assert bool boolean break case catch char class const continue def default define del do double elif ' +
+    'else endif enum except extends extern false final finally float for from global if ifdef ifndef implements import ' +
+    'in include int interface is lambda len let list long main new none nonlocal not null of or package pass print ' +
+    'printf println private protected public raise range return self short signed sizeof static str string struct ' +
+    'switch system this true try typedef union unsigned var void volatile while with yield'
   ).split(' ')
 );
 
@@ -161,7 +165,18 @@ export function citedLinesProblems(label: string, text: string, lines: string[],
   const inCode = names(lines.join('\n'));
   const mentioned = [...new Set(text.match(/[A-Za-z_]\w{2,}/g) ?? [])].filter((w) => inCode.has(w));
   if (mentioned.length === 0) return [];
-  const cited = names(lines.slice(startLine - 1, endLine).join('\n'));
+  // The cited lines count with the headers they sit inside (the function or loop
+  // they belong to), so a question about count_vowels may highlight its body.
+  const indent = (line: string) => (line.match(/^\s*/)?.[0].length ?? 0);
+  const headers: string[] = [];
+  let depth = indent(lines[startLine - 1] ?? '');
+  for (let i = startLine - 2; i >= 0 && depth > 0; i--) {
+    if (lines[i].trim() && indent(lines[i]) < depth) {
+      headers.push(lines[i]);
+      depth = indent(lines[i]);
+    }
+  }
+  const cited = names([...headers, ...lines.slice(startLine - 1, endLine)].join('\n'));
   if (mentioned.some((w) => cited.has(w))) return [];
   return [
     `${label} talks about ${mentioned.map((w) => `"${w}"`).join(', ')}, but the cited lines ${startLine}-${endLine} contain none of them. Set code_ref to the lines the question is about.`
