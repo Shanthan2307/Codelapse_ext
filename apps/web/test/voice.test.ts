@@ -592,8 +592,9 @@ describe('voice check: running a conversation', () => {
     assert.match(s.turns[s.turns.length - 1].text, /^One more question, based on what you've told me\. Earlier you said/);
     assert.ok(last.adaptivePrompts[0].user.includes('Student: my answer 0'), 'the extra question is written from the answers');
     assert.strictEqual(s.adaptiveLog?.length, 1);
-    s = await studentTurn(rec.id, 'the middle one stays put', 'voice', null, scriptedTutor([said('Thanks.', 'next', 'solid')]));
+    s = await studentTurn(rec.id, 'the middle one stays put', 'voice', null, scriptedTutor([said("Thanks for working through that. Let's go to the next one.", 'next', 'solid')]));
     assert.strictEqual(s.status, 'finished');
+    assert.strictEqual(s.turns[s.turns.length - 2].text, 'Thanks for working through that.', 'no "next one" before the closing line');
     const answers = await getAnswers(rec.id);
     assert.strictEqual(answers?.mode, 'voice');
     assert.strictEqual(answers?.answers[0].text, 'I forget\nmy answer 0');

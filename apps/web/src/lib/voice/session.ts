@@ -23,6 +23,8 @@ export const NO_ANSWER = '(No answer given.)';
 
 /** Said instead of the model's line when a limit forces the conversation on. */
 export const MOVE_ON_LINE = "Thanks for working through that with me. Let's go to the next one.";
+/** A closing "let's move on" sentence, dropped after the last question. */
+const NEXT_ONE = /\s*(let'?s|let us|we'?ll|now let'?s)\s+(go|move)\s+(on\s+)?to\s+the\s+next\s+(one|question)\s*[.!]?\s*$/i;
 
 /** Error with the HTTP status that fits it, for the voice routes. */
 export class VoiceError extends Error {
@@ -232,6 +234,10 @@ export function applyTutorReply(
     }
     const index = next.questionIndex + 1;
     if (index >= sessionQuestions(set, next).length) {
+      // There is no next one: drop "Let's go to the next one." before the closing line.
+      const last = next.turns[next.turns.length - 1];
+      const trimmed = last.text.replace(NEXT_ONE, '').trim();
+      if (trimmed && trimmed !== last.text) next = { ...next, turns: [...next.turns.slice(0, -1), { ...last, text: trimmed }] };
       next = closeSession(set, next, 'completed', now);
     } else {
       const asked = sessionQuestions(set, next)[index];
