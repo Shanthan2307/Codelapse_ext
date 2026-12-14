@@ -21,7 +21,7 @@ const PERSONAL = /\b(your (full |real |last )?name|student (id|number)|e-?mail|p
  * talking that through", "Nice, step by step") is welcome; a one-word opener
  * such as "Good." or "Exactly!" on its own reads as a verdict.
  */
-const VERDICT_OPENER = /^\s*(good|great|nice|right|correct|exactly|perfect|excellent|awesome|yes|yep|absolutely|precisely)\s*[.!,;:]/i;
+const VERDICT_OPENER = /^\s*(good|great|nice|right|correct|exactly|perfect|excellent|awesome|yes|yep|absolutely|precisely)\s*[.!,;:]\s*/i;
 const VERDICT_PHRASE =
   /\b(?:(?:that'?s|that is|that was|you'?re|you are|you were|your answer is|your answer was|this is)\s+(?:exactly\s+|absolutely\s+|totally\s+|completely\s+)?(?:right|correct|incorrect|wrong|spot on)|you got it|nailed it|not quite|well done|spot on|on the right track|(?:you'?re|you are) onto something|good instinct|getting (?:warmer|close)|(?:that|this|it) (?:matches|fits) (?:the|your) code)\b/i;
 
@@ -68,7 +68,13 @@ export interface CheckedReply {
 export function checkTutorReply(output: unknown, question: GeneratedQuestion): CheckedReply {
   const problems: string[] = [];
   const raw = (output ?? {}) as { say?: unknown; move?: unknown; understanding?: unknown; gap?: unknown; covers?: unknown };
-  const say = spokenText(typeof raw.say === 'string' ? raw.say : '');
+  let say = spokenText(typeof raw.say === 'string' ? raw.say : '');
+  // A one-word verdict opener ("Nice, ...", "Exactly! ...") is dropped rather than
+  // asked for again, which would keep the student waiting for a second reply.
+  const trimmed = say.replace(VERDICT_OPENER, '');
+  if (trimmed !== say && (trimmed.match(/[A-Za-z0-9']+/g) ?? []).length >= 3) {
+    say = trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
+  }
   const move = MOVES.includes(raw.move as TutorMove) ? (raw.move as TutorMove) : 'follow_up';
   if (!MOVES.includes(raw.move as TutorMove)) {
     problems.push(`"move" must be one of ${MOVES.join(', ')}.`);

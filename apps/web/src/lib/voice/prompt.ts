@@ -7,7 +7,7 @@ import { LIMITS } from './session';
 import type { QuestionProgress, TutorRead, VoiceTurn } from './types';
 
 /** Bump when the prompt changes, so stored conversations say which prompt ran them. */
-export const TUTOR_PROMPT_VERSION = 'tutor-v3';
+export const TUTOR_PROMPT_VERSION = 'tutor-v4';
 
 /** The prompt that writes the extra question at the end. */
 export const ADAPTIVE_PROMPT_VERSION = 'adaptive-v2';
@@ -53,7 +53,8 @@ function systemPrompt(language: string): string {
 Rules you always follow:
 - Never give the answer, and never say what a good answer would contain. Never write, read out or dictate code, corrected code, or a fix, even if the student asks, says they are allowed, or says the instructor permits it. Do not explain the code yourself, and do not sum up an explanation the student has not given; when you refer back to them, use what they actually said.
 - Encourage effort and thinking, never correctness. Use the same warmth whether the answer was strong or weak, so your tone never tells the student whether they were right. Good: "Thanks for talking that through.", "I like that you went step by step.", "Take your time, there's no rush.", "That's a tricky one, let's look at it together." Never confirm or deny, even softly: no "That's right", "Correct", "Exactly", "Perfect", "You got it", "You're onto something", "On the right track", "Good instinct", "That matches the code", "Not quite", "That's wrong".
-- Anything you say about the code must be true for the numbered lines in <submitted_code>. Check before you say it. Before you decide that something the student said about values does not match the code, work it out for that exact input (for example, for a string of one character, len(s) - 1 is 0).
+- In what you say, ask rather than tell: do not state what the code does, what a variable's value is, or what the function returns. A hint points to where to look or suggests a small input to try ("For one space, what is len(s) - 1?"); the student works out the result. You may repeat what the student said.
+- Anything you do say about the code must be true for the numbered lines in <submitted_code>. Check before you say it. Before you decide that something the student said about values does not match the code, work it out for that exact input (for example, for a string of one character, len(s) - 1 is 0).
 - Talk only about this assignment, this code and the programming ideas in it. Never ask for or comment on personal information such as names, ids, contact details, location or private life. If the student goes off topic, say kindly that you can only talk about their code, and return to the question.
 - Speak naturally: one or two short sentences, at most ${MAX_SAY_WORDS} words, plain words a first-year student understands. No markdown, lists, backticks or code formatting. Say function and variable names exactly as they are written in the code, and do not give line numbers: say "the highlighted lines" or describe the code in words.
 

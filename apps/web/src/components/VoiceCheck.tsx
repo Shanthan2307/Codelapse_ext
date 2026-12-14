@@ -15,8 +15,8 @@ import { CodeExcerpts } from './CodeExcerpts';
 
 type Phase = 'intro' | 'starting' | 'speaking' | 'listening' | 'paused' | 'thinking' | 'typing' | 'finished';
 
-/** Silence after speech that ends the student's turn. Long enough to pause and think mid-sentence. */
-const END_OF_TURN_MS = 1800;
+/** Silence after speech that ends the student's turn. Long enough to pause briefly mid-sentence, short enough that replies feel quick. */
+const END_OF_TURN_MS = 1400;
 /** A turn this long is sent whatever happens. */
 const MAX_TURN_MS = 90_000;
 /** Speech must last this long before a turn counts as started (ignores clicks and coughs). */
@@ -43,6 +43,14 @@ function answersOf(session: VoicePublic, questions: StudentQuestion[]): { questi
 }
 
 /** Index of the first tutor turn after the student's last turn: what the tutor has just said. */
+/** The tutor's reply as speech, sent with the reply so it can play without another request. */
+type ReplyAudio = { from: number; mp3: string };
+
+function audioBlob(mp3: string): Blob {
+  const bytes = Uint8Array.from(atob(mp3), (c) => c.charCodeAt(0));
+  return new Blob([bytes], { type: 'audio/mpeg' });
+}
+
 function latestTutorStart(session: VoicePublic): number {
   let i = session.turns.length;
   while (i > 0 && session.turns[i - 1].role === 'tutor') i--;
@@ -139,12 +147,12 @@ export function VoiceCheck({
   );
 
   // Declared below; refs break the cycle between speaking, listening and sending.
-  const speakFromRef = useRef<(from: number) => void>(() => undefined);
+  const speakFromRef = useRef<(from: number, audio?: ReplyAudio) => void>(() => undefined);
   const listenRef = useRef<() => void>(() => undefined);
 
   const handleReply = useCallback(
     async (response: Response) => {
-      const json = (await response.json().catch(() => ({}))) as { error?: string; heard?: string; retry?: boolean; session?: VoicePublic };
+      const json = (await response.json().catch(() => ({}))) as { error?: string; heard?: string; retry?: boolean; session?: VoicePublic; audio?: ReplyAudio };
       if (!response.ok) {
         setError(json.error ?? 'Something went wrong. Try again.');
         if (response.status === 410 || response.status === 409) {
@@ -163,7 +171,7 @@ export function VoiceCheck({
       }
       setNotice(null);
       updateSession(json.session);
-      speakFromRef.current(latestTutorStart(json.session));
+      speakFromRef.current(latestTutorStart(json.session), json.audio);
     },
     [updateSession]
   );
@@ -291,20 +299,27 @@ export function VoiceCheck({
   }, [finishSession]);
 
   const speakFrom = useCallback(
-    async (from: number) => {
+    async (from: number, sent?: ReplyAudio) => {
       const token = ++speakTokenRef.current;
       setPhase('speaking');
       const current = sessionRef.current;
       const text = current?.turns.slice(from).map((t) => t.text).join(' ') ?? '';
       const audio = audioRef.current;
       try {
-        const response = await fetch(`/api/submissions/${submissionId}/voice/speak`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ from })
-        });
-        if (!response.ok || !audio) throw new Error('no audio');
-        const url = URL.createObjectURL(await response.blob());
+        if (!audio) throw new Error('no audio');
+        let blob: Blob;
+        if (sent && sent.from === from) {
+          blob = audioBlob(sent.mp3);
+        } else {
+          const response = await fetch(`/api/submissions/${submissionId}/voice/speak`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ from })
+          });
+          if (!response.ok) throw new Error('no audio');
+          blob = await response.blob();
+        }
+        const url = URL.createObjectURL(blob);
         if (token !== speakTokenRef.current) return;
         audio.src = url;
         audio.onended = () => {
@@ -328,7 +343,7 @@ export function VoiceCheck({
     },
     [afterSpeaking, submissionId]
   );
-  speakFromRef.current = (from) => void speakFrom(from);
+  speakFromRef.current = (from, sent) => void speakFrom(from, sent);
 
   const stopSpeaking = () => {
     speakTokenRef.current++;
@@ -379,7 +394,7 @@ export function VoiceCheck({
     }
     try {
       const response = await fetch(`/api/submissions/${submissionId}/voice`, { method: 'POST' });
-      const json = (await response.json().catch(() => ({}))) as { error?: string; session?: VoicePublic };
+      const json = (await response.json().catch(() => ({}))) as { error?: string; session?: VoicePublic; audio?: ReplyAudio };
       if (!response.ok || !json.session) {
         setError(json.error ?? 'The voice check could not start. Try again, or answer in writing.');
         setPhase('intro');
@@ -390,7 +405,7 @@ export function VoiceCheck({
         finishSession(json.session);
         return;
       }
-      void speakFrom(latestTutorStart(json.session));
+      void speakFrom(latestTutorStart(json.session), json.audio);
     } catch {
       setError('The voice check could not start. Check your connection and try again.');
       setPhase('intro');

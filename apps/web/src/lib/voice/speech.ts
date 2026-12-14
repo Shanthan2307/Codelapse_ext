@@ -139,3 +139,35 @@ export async function synthesize(text: string, config = ttsConfig()): Promise<Ui
   // One MP3 per sentence comes back; join them so every browser plays the whole line.
   return joinMp3Segments(new Uint8Array(await response.arrayBuffer()));
 }
+
+/** Longest text spoken in one request: the welcome plus the first question fits comfortably. */
+export const MAX_SPOKEN_CHARS = 1500;
+
+/** Where the tutor's newest lines start: the turns after the student's latest one. */
+export function latestTutorStart(turns: { role: 'tutor' | 'student' }[]): number {
+  let i = turns.length;
+  while (i > 0 && turns[i - 1].role === 'tutor') i--;
+  return i;
+}
+
+/**
+ * The tutor's newest lines as MP3 (base64), made on the server as soon as the
+ * reply is settled so the page can play it without another request. Null when
+ * the voice is not available; the page then asks for it separately or uses
+ * the browser's own voice.
+ */
+export async function speakLatest(turns: { role: 'tutor' | 'student'; text: string }[]): Promise<{ from: number; mp3: string } | null> {
+  const from = latestTutorStart(turns);
+  const text = turns
+    .slice(from)
+    .map((t) => t.text)
+    .join(' ')
+    .slice(0, MAX_SPOKEN_CHARS);
+  if (!text || !ttsConfig()) return null;
+  try {
+    return { from, mp3: Buffer.from(await synthesize(text)).toString('base64') };
+  } catch (err) {
+    console.error('Speech synthesis failed:', err);
+    return null;
+  }
+}

@@ -2,7 +2,7 @@ import { NextResponse, after } from 'next/server';
 import { runEvaluation } from '@/lib/evaluation/run';
 import { speechContext, studentTurn } from '@/lib/voice/run';
 import { MAX_STUDENT_TURN_CHARS, publicView, VoiceError } from '@/lib/voice/session';
-import { audioExtension, isLikelyNoise, MAX_AUDIO_BYTES, sttConfig, transcribe, vocabularyPrompt } from '@/lib/voice/speech';
+import { audioExtension, isLikelyNoise, MAX_AUDIO_BYTES, speakLatest, sttConfig, transcribe, vocabularyPrompt } from '@/lib/voice/speech';
 import { voiceErrorResponse } from '@/lib/voice/http';
 
 export const runtime = 'nodejs';
@@ -14,11 +14,19 @@ type Params = { params: Promise<{ id: string }> };
 /**
  * One thing the student said: either a recording (multipart field "audio"),
  * which is transcribed and never stored, or typed text (JSON { text }).
- * Replies with what was heard and the conversation so far.
+ * Replies with what was heard, the conversation so far and, when the voice is
+ * available, the tutor's reply as speech (made while the conversation is
+ * saved, so the page can play it at once). Server-Timing gives each step's time.
  */
 export async function POST(request: Request, { params }: Params): Promise<NextResponse> {
   const { id } = await params;
+  const started = Date.now();
+  const timing: string[] = [];
+  const mark = (name: string, since: number) => timing.push(`${name};dur=${Date.now() - since}`);
   try {
+    // The code is needed to help the recogniser; start fetching it while the upload is read.
+    const context = speechContext(id);
+    context.catch(() => undefined);
     let text: string;
     let input: 'voice' | 'typed';
     let transcription = null;
@@ -31,14 +39,16 @@ export async function POST(request: Request, { params }: Params): Promise<NextRe
       if (!audioExtension(audio.type)) throw new VoiceError(`This browser recorded audio as ${audio.type || 'an unknown type'}, which can't be read. Type your answer instead.`, 415);
       const config = sttConfig();
       if (!config) throw new VoiceError('Speech recognition is not set up. Type your answer instead.', 503);
-      const { code, language } = await speechContext(id);
+      const { code, language } = await context;
       let heard;
+      const sttStarted = Date.now();
       try {
         heard = await transcribe(config, new Uint8Array(await audio.arrayBuffer()), audio.type, vocabularyPrompt(code, language));
       } catch (err) {
         console.error('Transcription failed:', err);
         throw new VoiceError("Your answer couldn't be turned into text. Try again, or type it instead.", 502);
       }
+      mark('stt', sttStarted);
       if (isLikelyNoise(heard.text)) {
         return NextResponse.json({ heard: '', retry: true });
       }
@@ -52,11 +62,23 @@ export async function POST(request: Request, { params }: Params): Promise<NextRe
       if (!text.trim()) throw new VoiceError('Type something first.', 400);
     }
 
-    const session = await studentTurn(id, text, input, transcription);
+    let speech: ReturnType<typeof speakLatest> | null = null;
+    const turnStarted = Date.now();
+    const session = await studentTurn(id, text, input, transcription, undefined, undefined, (ready) => {
+      speech = speakLatest(ready.turns);
+    });
+    mark('turn', turnStarted);
     if (session.status === 'finished') {
       after(() => runEvaluation(id));
     }
-    return NextResponse.json({ heard: text, session: publicView(session) });
+    const speechStarted = Date.now();
+    const audio = speech ? await speech : null;
+    mark('tts-wait', speechStarted);
+    mark('total', started);
+    return NextResponse.json(
+      { heard: text, session: publicView(session), ...(audio ? { audio } : {}) },
+      { headers: { 'Server-Timing': timing.join(', ') } }
+    );
   } catch (err) {
     return voiceErrorResponse(err, 'A voice turn');
   }

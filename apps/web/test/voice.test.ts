@@ -28,7 +28,7 @@ import {
 import { buildAdaptivePrompt, buildTutorPrompt } from '../src/lib/voice/prompt';
 import { checkAdaptiveQuestion, checkTutorReply, isVerdict, quotedInputs } from '../src/lib/voice/validate';
 import type { GeneratedQuestion } from '../src/lib/questions/types';
-import { audioExtension, isLikelyNoise, sttConfig, vocabularyPrompt, voiceAvailable } from '../src/lib/voice/speech';
+import { audioExtension, isLikelyNoise, latestTutorStart, sttConfig, vocabularyPrompt, voiceAvailable } from '../src/lib/voice/speech';
 import { joinMp3Segments } from '../src/lib/voice/mp3';
 import { finishVoice, getVoiceSession, startVoice, studentTurn, tutorContext } from '../src/lib/voice/run';
 import type { TutorModel } from '../src/lib/voice/tutor';
@@ -231,7 +231,10 @@ describe('voice check: tutor replies', () => {
     assert.ok(check('Before we go on, what is your student ID?').problems.some((p) => p.includes('personal')));
     assert.ok(check('word '.repeat(60)).problems.some((p) => p.includes('longer')));
     assert.ok(check('Okay.', 'answer').problems.some((p) => p.includes('move')));
-    assert.ok(check('Good. Why would that error show up on a later line?', 'probe').problems.some((p) => p.includes('right')));
+    const opener = check('Good. Why would that error show up on a later line?', 'probe');
+    assert.deepStrictEqual(opener.problems, [], 'a one-word verdict opener is dropped, not asked for again');
+    assert.strictEqual(opener.say, 'Why would that error show up on a later line?');
+    assert.strictEqual(check('Nice, you traced it step by step. What about one character?', 'probe').say, 'You traced it step by step. What about one character?');
     assert.deepStrictEqual(check('Okay. Why would that error show up on a later line?', 'probe').problems, []);
     assert.ok(check('Look at line 8. When does it stop?').problems.some((p) => p.includes('line number')));
   });
@@ -250,7 +253,6 @@ describe('voice check: tutor replies', () => {
     for (const say of [
       'Okay, that matches the code. What about an uppercase letter?',
       "That's right. What about an empty string?",
-      'Exactly! Now, what if the string were empty?',
       'Not quite. Have a look at the loop condition again.',
       "You're correct, so what happens with one character?",
       'You got it. Why does the loop stop there?',
@@ -554,6 +556,18 @@ describe('voice check: running a conversation', () => {
     await saveQuestionSet(rec.id, set);
   });
   after(() => useBackend(null));
+
+  it('hands over the settled reply before saving, so the voice can be made meanwhile', async () => {
+    await startVoice(rec.id);
+    let seen: number | null = null;
+    const s = await studentTurn(rec.id, 'my answer', 'typed', null, scriptedTutor([said('What would change with one character?', 'follow_up')]), Date.now(), (ready) => {
+      seen = ready.turns.length;
+    });
+    assert.strictEqual(seen, s.turns.length, 'the caller sees the conversation that is then saved');
+    assert.strictEqual((await getVoiceSession(rec.id))?.session.turns.length, s.turns.length);
+    assert.strictEqual(latestTutorStart(s.turns), s.turns.length - 1, 'only the newest tutor line is new');
+    assert.strictEqual(latestTutorStart([{ role: 'tutor' }]), 0);
+  });
 
   it('retries a reply that breaks the rules, then saves the answers when the last question is done', async () => {
     await startVoice(rec.id);

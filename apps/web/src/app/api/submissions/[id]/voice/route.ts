@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { getVoiceSession, startVoice } from '@/lib/voice/run';
 import { voiceErrorResponse } from '@/lib/voice/http';
 import { publicView } from '@/lib/voice/session';
-import { voiceAvailable } from '@/lib/voice/speech';
+import { speakLatest, voiceAvailable } from '@/lib/voice/speech';
 
 export const runtime = 'nodejs';
 
@@ -22,7 +22,10 @@ export async function POST(_request: Request, { params }: Params): Promise<NextR
     return NextResponse.json({ error: 'The voice check is not available. Answer in writing instead.' }, { status: 503 });
   }
   try {
-    return NextResponse.json({ session: publicView(await startVoice(id)) });
+    const session = await startVoice(id);
+    // The welcome and first question as speech, so the page can start talking at once.
+    const audio = session.status === 'active' ? await speakLatest(session.turns) : null;
+    return NextResponse.json({ session: publicView(session), ...(audio ? { audio } : {}) });
   } catch (err) {
     return voiceErrorResponse(err, 'Starting the voice check');
   }

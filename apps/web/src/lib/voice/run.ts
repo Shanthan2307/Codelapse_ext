@@ -4,6 +4,7 @@ import type { QuestionSet } from '../questions/types';
 import { backend } from '../storage';
 import { SAFE_ID } from '../storage/types';
 import { getAnswers, getQuestionSet, getSubmission, readAllSubmittedCode, saveAnswers } from '../store';
+import type { Backend } from '../storage';
 import type { SubmissionRecord } from '../types';
 import type { GeneratedQuestion } from '../questions/types';
 import { ADAPTIVE_PROMPT_VERSION, buildAdaptivePrompt, buildTutorPrompt, TUTOR_PROMPT_VERSION, type TutorContext } from './prompt';
@@ -38,19 +39,43 @@ export async function getVoiceSession(id: string): Promise<{ session: VoiceSessi
 interface Loaded {
   record: SubmissionRecord;
   set: QuestionSet;
+  code: { name: string; content: string }[];
 }
 
-/** The submission and its questions, if a voice check may run now. */
+/**
+ * The submission, its ready questions and its code do not change during a
+ * voice check, so a warm server instance keeps them for a few minutes: each
+ * turn then needs only the conversation and the answers from storage. The
+ * entry is tied to the storage in use, so tests with fresh storage never see
+ * another test's data.
+ */
+const FIXED_CACHE_MS = 15 * 60_000;
+const FIXED_CACHE_SIZE = 100;
+const fixedCache = new Map<string, { at: number; store: Backend; data: Loaded }>();
+
+async function fixedData(id: string): Promise<{ record: SubmissionRecord | null; set: QuestionSet | null; code: Loaded['code'] }> {
+  const store = backend();
+  const hit = fixedCache.get(id);
+  if (hit && hit.store === store && Date.now() - hit.at < FIXED_CACHE_MS) return hit.data;
+  const [record, set] = await Promise.all([getSubmission(id), getQuestionSet(id)]);
+  const code = record ? await readAllSubmittedCode(record) : [];
+  if (record && set?.status === 'ready') {
+    if (fixedCache.size >= FIXED_CACHE_SIZE) fixedCache.delete(fixedCache.keys().next().value as string);
+    fixedCache.set(id, { at: Date.now(), store, data: { record, set, code } });
+  }
+  return { record, set, code };
+}
+
+/** The submission, its questions and code, if a voice check may run now. */
 async function load(id: string, now: number): Promise<Loaded> {
-  const record = await getSubmission(id);
+  const [{ record, set, code }, answers] = await Promise.all([fixedData(id), getAnswers(id)]);
   if (!record) throw new VoiceError('Submission not found.', 404);
-  const set = await getQuestionSet(id);
   if (!set || set.status !== 'ready') throw new VoiceError('The questions are not ready yet.', 409);
-  if (await getAnswers(id)) throw new VoiceError('Your answers were already submitted.', 409);
+  if (answers) throw new VoiceError('Your answers were already submitted.', 409);
   if (now > record.questionsCloseAt) {
     throw new VoiceError('The time to answer has ended: answers closed one hour after you submitted.', 410);
   }
-  return { record, set };
+  return { record, set, code };
 }
 
 async function save(id: string, session: VoiceSession, version: string | null): Promise<void> {
@@ -72,8 +97,7 @@ async function submitAnswers(id: string, set: QuestionSet, session: VoiceSession
 
 /** Starts the conversation, or returns the one already running (after a page refresh). */
 export async function startVoice(id: string, now = Date.now()): Promise<VoiceSession> {
-  const { set } = await load(id, now);
-  const existing = await getVoiceSession(id);
+  const [{ set }, existing] = await Promise.all([load(id, now), getVoiceSession(id)]);
   if (existing) return existing.session;
   const session = startSession(set, tutorModelName(), TUTOR_PROMPT_VERSION, now);
   await save(id, session, null);
@@ -91,10 +115,11 @@ export async function studentTurn(
   input: 'voice' | 'typed',
   transcription: Omit<TranscriptionRecord, 'questionId'> | null,
   model: TutorModel = new FeatherlessTutorModel(),
-  now = Date.now()
+  now = Date.now(),
+  /** Called with the conversation as soon as the reply is settled, before it is saved: the caller can start the tutor's voice meanwhile. */
+  onReady?: (session: VoiceSession) => void
 ): Promise<VoiceSession> {
-  const { record, set } = await load(id, now);
-  const stored = await getVoiceSession(id);
+  const [{ record, set, code }, stored] = await Promise.all([load(id, now), getVoiceSession(id)]);
   if (!stored || stored.session.status !== 'active') throw new VoiceError('Start the voice check first.', 409);
 
   let session = addStudentTurn(set, stored.session, text, input, now);
@@ -104,7 +129,6 @@ export async function studentTurn(
   }
 
   const assignment = findAssignment(record.assignmentId);
-  const code = await readAllSubmittedCode(record);
   const base = { assignmentTitle: assignment?.title ?? record.assignmentId, language: assignment?.language, code, moments: record.moments };
   const context = tutorContext(set, session, base);
   const log: TutorAttempt[] = [];
@@ -150,6 +174,7 @@ export async function studentTurn(
     Date.now(),
     adaptive
   );
+  onReady?.(session);
   await save(id, session, stored.version);
   if (session.status === 'finished') {
     await submitAnswers(id, set, session, Date.now());
@@ -261,10 +286,10 @@ export async function finishVoice(id: string, now = Date.now()): Promise<VoiceSe
 
 /** The code the recogniser should know, and the language name, for a submission. */
 export async function speechContext(id: string): Promise<{ code: { content: string }[]; language: string }> {
-  const record = await getSubmission(id);
+  const { record, code } = await fixedData(id);
   if (!record) throw new VoiceError('Submission not found.', 404);
   const assignment = findAssignment(record.assignmentId);
-  return { code: await readAllSubmittedCode(record), language: LANGUAGE_LABELS[assignment?.language ?? 'c'] };
+  return { code, language: LANGUAGE_LABELS[assignment?.language ?? 'c'] };
 }
 
 export { TUTOR_PROMPT_VERSION };

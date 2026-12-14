@@ -72,10 +72,11 @@ export class FeatherlessTutorModel implements TutorModel {
   }
 
   reply(prompt: { system: string; user: string }) {
-    return parseWithFeatherless(this.client, this.model, tutorReplySchema, 'tutor_reply', prompt, (m) => new TutorModelError(m));
+    // A reply is about 60 tokens; the cap stops a runaway reply from keeping the student waiting.
+    return parseWithFeatherless(this.client, this.model, tutorReplySchema, 'tutor_reply', prompt, (m) => new TutorModelError(m), 600);
   }
 
   adaptiveQuestion(prompt: { system: string; user: string }) {
-    return parseWithFeatherless(this.client, this.model, adaptiveQuestionSchema, 'adaptive_question', prompt, (m) => new TutorModelError(m));
+    return parseWithFeatherless(this.client, this.model, adaptiveQuestionSchema, 'adaptive_question', prompt, (m) => new TutorModelError(m), 1000);
   }
 }

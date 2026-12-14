@@ -1,14 +1,12 @@
 import { NextResponse } from 'next/server';
 import { getVoiceSession } from '@/lib/voice/run';
-import { synthesize } from '@/lib/voice/speech';
+import { MAX_SPOKEN_CHARS, synthesize } from '@/lib/voice/speech';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
 type Params = { params: Promise<{ id: string }> };
 
-/** Longest text spoken in one request: the welcome plus the first question fits comfortably. */
-const MAX_SPOKEN_CHARS = 1500;
 
 /**
  * The tutor's latest lines as MP3: the tutor turns from index `from` to the

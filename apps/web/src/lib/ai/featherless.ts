@@ -51,7 +51,8 @@ export async function parseWithFeatherless<T extends z.ZodType>(
   schema: T,
   formatName: string,
   prompt: { system: string; user: string },
-  makeError: (message: string) => Error
+  makeError: (message: string) => Error,
+  maxTokens = 8000
 ): Promise<{ output: z.infer<T>; usage?: { inputTokens: number; outputTokens: number } }> {
   let lastProblem = '';
   for (let attempt = 1; attempt <= FORMAT_ATTEMPTS; attempt++) {
@@ -59,7 +60,7 @@ export async function parseWithFeatherless<T extends z.ZodType>(
     try {
       response = await client.chat.completions.create({
         model,
-        max_tokens: 8000,
+        max_tokens: maxTokens,
         temperature: 0.3,
         response_format: zodResponseFormat(schema, formatName),
         messages: [
