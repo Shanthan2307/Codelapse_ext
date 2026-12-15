@@ -16,8 +16,10 @@ const EXCERPT_CONTEXT_LINES = 2;
 export function validateQuestions(
   output: GeneratorOutput,
   context: QuestionContext
-): { questions: GeneratedQuestion[]; problems: string[] } {
+): { questions: GeneratedQuestion[]; problems: string[]; styleProblems: string[] } {
   const problems: string[] = [];
+  /** Wording problems: worth one more try, but not worth leaving the student without questions. */
+  const styleProblems: string[] = [];
   const plan = planQuestions(context.record.moments.length);
   const moments = new Map(context.record.moments.map((m) => [m.id, m]));
   const files = new Map(context.code.map((f) => [f.name, f.content.split(/\r?\n/)]));
@@ -45,6 +47,7 @@ export function validateQuestions(
     if (text.length > MAX_QUESTION_CHARS) problems.push(`${label} is too long; keep it under 60 words.`);
     if (texts.has(text.toLowerCase())) problems.push(`${label} repeats another question.`);
     problems.push(...groundingProblems(label, text, knownText, context.record.recording.recordedMs));
+    styleProblems.push(...wordingProblems(label, text));
     texts.add(text.toLowerCase());
     if (/\bmoment\b|\bm-\w+-s\d|-t\d{3,}/i.test(text)) {
       problems.push(`${label} mentions a moment id or "moment"; refer to what happened instead.`);
@@ -68,6 +71,7 @@ export function validateQuestions(
       } else if (ref.start_line < 1 || ref.end_line < ref.start_line || ref.end_line > lines.length) {
         problems.push(`${label} cites lines ${ref.start_line}-${ref.end_line}, which are not in ${ref.file}.`);
       } else {
+        styleProblems.push(...citedLinesProblems(label, text, lines, ref.start_line, ref.end_line));
         const key = `${ref.file}:${ref.start_line}-${ref.end_line}`;
         if (usedRanges.includes(key)) problems.push(`${label} asks about the same lines as another question.`);
         usedRanges.push(key);
@@ -91,7 +95,7 @@ export function validateQuestions(
     };
   });
 
-  return { questions, problems };
+  return { questions, problems, styleProblems };
 }
 
 /**
@@ -110,12 +114,73 @@ export function codeExcerpt(file: string, lines: string[], startLine: number, en
   };
 }
 
-function momentExcerpts(moment: Moment): QuestionExcerpt[] {
+export function momentExcerpts(moment: Moment): QuestionExcerpt[] {
   const excerpts: QuestionExcerpt[] = [];
   const where = moment.filePath ? ` (${moment.filePath})` : '';
   if (moment.before) excerpts.push({ label: `Before${where}`, code: moment.before });
   if (moment.after) excerpts.push({ label: `After${where}`, code: moment.after });
   return excerpts;
+}
+
+/** Longest code quote accepted inside backticks: a name or a short piece, not a whole line. */
+export const MAX_QUOTE_CHARS = 24;
+
+/**
+ * Catches wording that does not work for every student: long code quotes,
+ * which are hard to read aloud and often contain the answer, and line numbers,
+ * which can point somewhere other than the highlighted code.
+ */
+export function wordingProblems(label: string, text: string): string[] {
+  const problems: string[] = [];
+  for (const match of text.matchAll(/`([^`]+)`/g)) {
+    if (match[1].trim().length > MAX_QUOTE_CHARS) {
+      problems.push(`${label} quotes \`${match[1].trim()}\` in backticks. Name only a function or variable; describe longer code in words.`);
+    }
+  }
+  if (/\blines?\s+\d+/i.test(text)) {
+    problems.push(`${label} gives a line number. Say "the highlighted lines" instead; the student sees the cited code next to the question.`);
+  }
+  return problems;
+}
+
+/** Words that are part of the language or plain English, not names the student chose. */
+const NOT_NAMES = new Set(
+  (
+    'and are as assert bool boolean break case catch char class const continue def default define del do double elif ' +
+    'else endif enum except extends extern false final finally float for from global if ifdef ifndef implements import ' +
+    'in include int interface is lambda len let list long main new none nonlocal not null of or package pass print ' +
+    'printf println private protected public raise range return self short signed sizeof static str string struct ' +
+    'switch system this true try typedef union unsigned var void volatile while with yield'
+  ).split(' ')
+);
+
+/**
+ * Catches a code question whose highlighted lines are not the code it talks
+ * about: it names variables or functions from the student's code, but none of
+ * them appear in the cited lines (for example a question about the two
+ * pointers that highlights the test code).
+ */
+export function citedLinesProblems(label: string, text: string, lines: string[], startLine: number, endLine: number): string[] {
+  const names = (code: string) => new Set((code.match(/[A-Za-z_]\w{2,}/g) ?? []).filter((w) => !NOT_NAMES.has(w.toLowerCase())));
+  const inCode = names(lines.join('\n'));
+  const mentioned = [...new Set(text.match(/[A-Za-z_]\w{2,}/g) ?? [])].filter((w) => inCode.has(w));
+  if (mentioned.length === 0) return [];
+  // The cited lines count with the headers they sit inside (the function or loop
+  // they belong to), so a question about count_vowels may highlight its body.
+  const indent = (line: string) => (line.match(/^\s*/)?.[0].length ?? 0);
+  const headers: string[] = [];
+  let depth = indent(lines[startLine - 1] ?? '');
+  for (let i = startLine - 2; i >= 0 && depth > 0; i--) {
+    if (lines[i].trim() && indent(lines[i]) < depth) {
+      headers.push(lines[i]);
+      depth = indent(lines[i]);
+    }
+  }
+  const cited = names([...headers, ...lines.slice(startLine - 1, endLine)].join('\n'));
+  if (mentioned.some((w) => cited.has(w))) return [];
+  return [
+    `${label} talks about ${mentioned.map((w) => `"${w}"`).join(', ')}, but the cited lines ${startLine}-${endLine} contain none of them. Set code_ref to the lines the question is about.`
+  ];
 }
 
 /**

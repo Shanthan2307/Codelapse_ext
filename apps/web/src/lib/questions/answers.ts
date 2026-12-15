@@ -1,5 +1,5 @@
 import type { SubmissionRecord } from '../types';
-import type { AnswerSet, QuestionSet, StudentQuestion } from './types';
+import type { AnswerSet, GeneratedQuestion, QuestionSet, StudentQuestion } from './types';
 
 export const MAX_ANSWER_CHARS = 3000;
 
@@ -45,7 +45,20 @@ export function acceptAnswers(
   return { submittedAt: now, answers };
 }
 
-/** The questions as the student may see them. */
-export function studentView(set: QuestionSet): StudentQuestion[] {
-  return set.questions.map((q) => ({ id: q.id, type: q.type, text: q.text, excerpts: q.excerpts }));
+/**
+ * Every question the student was asked: the planned ones, then any the voice
+ * tutor added during the conversation. Use this wherever answers are listed.
+ */
+export function allQuestions(set: QuestionSet, answers?: AnswerSet | null): GeneratedQuestion[] {
+  return [...set.questions, ...(answers?.adaptiveQuestions ?? [])];
+}
+
+/** A question as the student may see it: no rationale, no reviewer hints. */
+export function studentQuestion(q: GeneratedQuestion): StudentQuestion {
+  return { id: q.id, type: q.type, text: q.text, excerpts: q.excerpts };
+}
+
+/** The questions as the student may see them, including any the voice tutor added. */
+export function studentView(set: QuestionSet, answers?: AnswerSet | null): StudentQuestion[] {
+  return allQuestions(set, answers).map(studentQuestion);
 }

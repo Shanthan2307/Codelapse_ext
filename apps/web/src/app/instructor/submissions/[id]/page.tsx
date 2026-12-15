@@ -4,7 +4,8 @@ import { formatClock, formatCount, formatDateTime, formatDuration, plural } from
 import { displayName, findAssignment } from '@/lib/course';
 import { getAnswers, getCodeCheck, getEvaluation, getHintProgress, getQuestionSet, getSubmission, readSubmittedCode } from '@/lib/store';
 import { CodeCheckReview } from '@/components/CodeCheckReview';
-import type { AnswerSet, GeneratedQuestion, QuestionSet } from '@/lib/questions/types';
+import type { AdaptiveFocus, AnswerSet, GeneratedQuestion, QuestionSet } from '@/lib/questions/types';
+import { allQuestions } from '@/lib/questions/answers';
 import { RetryQuestionsButton } from '@/components/RetryQuestionsButton';
 import { RetryButton } from '@/components/RetryButton';
 import { AutoRefresh } from '@/components/AutoRefresh';
@@ -19,6 +20,7 @@ import { externalDetectorEnabled, refreshExternalAiCheck } from '@/lib/aidetect/
 import { emptyFeedback, getFeedback } from '@/lib/research/feedback';
 import type { AnswerEvaluation, EvaluationSet } from '@/lib/evaluation/types';
 import type { FileCheck, Moment } from '@/lib/types';
+import type { AnswerConversation, TutorRead } from '@/lib/voice/types';
 
 export const dynamic = 'force-dynamic';
 
@@ -213,7 +215,7 @@ export default async function InstructorSubmissionPage({ params }: { params: Pro
         <RatingPanel
           submissionId={submission.id}
           initial={feedback}
-          questions={questionSet.questions.map((q, i) => ({
+          questions={allQuestions(questionSet, answers).map((q, i) => ({
             id: q.id,
             number: i + 1,
             type: q.type,
@@ -321,6 +323,7 @@ function QuestionsSection({
 }) {
   const status = set?.status ?? 'pending';
   const answerById = new Map((answers?.answers ?? []).map((a) => [a.questionId, a.text]));
+  const conversationById = new Map((answers?.conversations ?? []).map((c) => [c.questionId, c]));
   const notAnswered = closed ? 'Not answered' : 'Not answered yet';
   const reviewById = new Map(
     (evaluation?.status === 'ready' ? evaluation.evaluations : []).map((e) => [e.questionId, e])
@@ -334,7 +337,7 @@ function QuestionsSection({
       <p className="hint">
         {set?.model ? `Written by ${set.model} (prompt ${set.promptVersion}). ` : ''}
         {answers
-          ? `Answers received ${formatDateTime(answers.submittedAt)}.`
+          ? `Answers received ${formatDateTime(answers.submittedAt)}${answers.mode === 'voice' ? ', in a voice conversation with the tutor' : ''}.`
           : closed
             ? `Answers closed ${formatDateTime(closesAt)} without a reply.`
             : `Answers close ${formatDateTime(closesAt)}.`}
@@ -384,13 +387,14 @@ function QuestionsSection({
 
       {status === 'ready' && set && (
         <ol className="question-list">
-          {set.questions.map((q) => (
+          {allQuestions(set, answers).map((q) => (
             <InstructorQuestion
               key={q.id}
               question={q}
               moment={q.momentId ? momentsById.get(q.momentId) : undefined}
               submissionId={submissionId}
               answer={answerById.get(q.id)}
+              conversation={conversationById.get(q.id)}
               review={reviewById.get(q.id)}
               notAnswered={notAnswered}
             />
@@ -405,6 +409,7 @@ function InstructorQuestion({
   question,
   moment,
   answer,
+  conversation,
   review,
   notAnswered,
   submissionId
@@ -413,6 +418,7 @@ function InstructorQuestion({
   moment: Moment | undefined;
   submissionId: string;
   answer: string | undefined;
+  conversation: AnswerConversation | undefined;
   review: AnswerEvaluation | undefined;
   notAnswered: string;
 }) {
@@ -420,6 +426,11 @@ function InstructorQuestion({
     <li className="question">
       <div className="question-meta">
         <span className={`badge badge-${question.type}`}>{question.type === 'process' ? 'Process' : 'Code'}</span>
+        {question.adaptive && (
+          <span className="badge badge-adaptive" title="Written by the voice tutor at the end, from the student's earlier answers">
+            Adaptive · {ADAPTIVE_FOCUS_LABELS[question.adaptive.focus]}
+          </span>
+        )}
         {question.concept && <span className="muted">{question.concept}</span>}
         {question.type === 'process' && question.momentId && (
           <a href={`#${question.momentId}`} className="question-ref">
@@ -437,7 +448,7 @@ function InstructorQuestion({
       <CodeExcerpts excerpts={question.excerpts} />
       <dl className="question-notes">
         <div>
-          <dt>Why this was asked</dt>
+          <dt>{question.adaptive ? 'Why the tutor added this' : 'Why this was asked'}</dt>
           <dd>{question.rationale}</dd>
         </div>
         {question.strongAnswerPoints.length > 0 && (
@@ -454,12 +465,13 @@ function InstructorQuestion({
           </div>
         )}
       </dl>
-      <p className="answer-label">Student&apos;s answer</p>
+      <p className="answer-label">{conversation ? 'What the student said' : <>Student&apos;s answer</>}</p>
       {answer ? (
         <HighlightedAnswer text={answer} quotes={review?.evidenceQuotes ?? []} />
       ) : (
         <p className="muted">{notAnswered}</p>
       )}
+      {conversation && <VoiceConversation conversation={conversation} />}
       {answer && review && <AnswerEvaluationView evaluation={review} />}
     </li>
   );
@@ -602,5 +614,58 @@ function SummaryStrip({
         <a href="#moments">Moments</a>
       </nav>
     </div>
+  );
+}
+
+const TURN_KIND_LABELS: Record<string, string> = {
+  hint: 'hint',
+  clarify: 'rephrased the question',
+  follow_up: 'asked to say more',
+  probe: 'went deeper',
+  next: 'moved on'
+};
+
+const ADAPTIVE_FOCUS_LABELS: Record<AdaptiveFocus, string> = {
+  gap: 'checks a gap',
+  inconsistency: "checks something that didn't match",
+  stretch: 'stretch question'
+};
+
+/** The tutor's private judgement of the answer it was replying to; shown only to the instructor. */
+function ReadNote({ read }: { read: TutorRead }) {
+  return (
+    <span className={`voice-turn-read read-${read.understanding}`}>
+      Tutor&apos;s read: {read.understanding}
+      {read.gap ? ` · ${read.gap}` : ''}
+    </span>
+  );
+}
+
+/** The spoken conversation about one question, with the tutor's hints marked. */
+function VoiceConversation({ conversation }: { conversation: AnswerConversation }) {
+  const counts = [
+    conversation.hints > 0 ? `${conversation.hints} ${conversation.hints === 1 ? 'hint' : 'hints'}` : 'no hints',
+    conversation.followUps > 0 ? `${conversation.followUps} follow-up${conversation.followUps === 1 ? '' : 's'}` : null,
+    conversation.clarifications > 0 ? `rephrased ${conversation.clarifications}×` : null,
+    (conversation.probes ?? 0) > 0 ? 'went deeper' : null
+  ].filter(Boolean);
+  return (
+    <details className="voice-transcript-instructor">
+      <summary>
+        Voice conversation <span className="muted">({counts.join(', ')})</span>
+      </summary>
+      {conversation.saidEarlier && conversation.saidEarlier.length > 0 && (
+        <p className="hint">The student also answered this while another question was being discussed; that part is included in the answer above.</p>
+      )}
+      <ol className="voice-conversation">
+        {conversation.turns.map((t, i) => (
+          <li key={i} className={t.role === 'tutor' ? 'voice-turn-tutor' : 'voice-turn-student'}>
+            {t.role === 'tutor' && t.read && <ReadNote read={t.read} />}
+            <span className="voice-turn-who">{t.role === 'tutor' ? 'Tutor' : 'Student'}</span> {t.text}
+            {t.role === 'tutor' && t.kind && TURN_KIND_LABELS[t.kind] && <span className="voice-turn-kind">({TURN_KIND_LABELS[t.kind]})</span>}
+          </li>
+        ))}
+      </ol>
+    </details>
   );
 }

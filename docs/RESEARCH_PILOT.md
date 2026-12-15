@@ -52,11 +52,16 @@ The one-hour answer window starts when a student uploads, not when they open the
 | Column | Meaning |
 |---|---|
 | `participant` | Participant code, `P` plus 8 hex digits. Stable within one pilot. |
-| `question` | `q1`–`q4` |
+| `question` | `q1`–`q4`, or `a1` for the extra question a voice check adds |
 | `question_type` | `process` or `code` |
 | `concept` | The programming idea the question checks |
 | `cites_moment_kind` | For process questions, what happened in the recording (for example `fix-after-failed-run`) |
-| `generator_model`, `generator_prompt` | Which model and prompt version wrote the question |
+| `question_origin` | `planned` (one of the four written after upload) or `adaptive` (added by the voice tutor from the student's answers) |
+| `adaptive_focus` | For adaptive questions, why it was added: `gap`, `inconsistency` or `stretch` |
+| `answer_mode` | `written` or `voice` |
+| `tutor_hints`, `tutor_follow_ups`, `tutor_probes` | Voice answers only: how many hints, follow-ups and harder questions the tutor used on this question |
+| `tutor_best_read` | Voice answers only: the strongest of the tutor's private reads of the answers (`solid`, `partial`, `unclear`, `none`) |
+| `generator_model`, `generator_prompt` | Which model and prompt version wrote the question (the tutor's, for adaptive questions) |
 | `minutes_to_answers` | Minutes from uploading to submitting the answers |
 | `answer_chars`, `answer_words` | Length of the answer |
 | `answer_text` | Only with `includeText=1` |
@@ -150,15 +155,16 @@ Times are ISO 8601 (UTC) unless the column ends in `_ms`. Every table except `me
 | `runs` | build or run | `submission_id`, `session_id`, `at_ms` (time into the session), `command`, `success` (1, 0, or empty when unknown), `duration_ms`, `output` |
 | `moments` | decision moment | `submission_id`, `moment_id`, `kind`, `session_id`, `at_ms`, `file`, `function_name`, `summary`, `before`, `after` (code excerpts), `score` |
 | `question_sets` | submission with questions | `submission_id`, `status` (`pending`/`ready`/`failed`), `error`, `provider`, `model`, `prompt_version`, `started_at`, `finished_at`, `notes_for_instructor` |
-| `questions` | question | `submission_id`, `question_id`, `position` (1–4), `type` (`process`/`code`), `concept`, `text`, `moment_id` (process questions), `code_file`, `code_start`, `code_end` (code questions), `rationale` and `strong_answer_points` (JSON list) from the question writer, `generator_provider`, `generator_model`, `prompt_version` |
-| `answers` | answer | `submission_id`, `question_id`, `text`, `chars`, `words`, `submitted_at` |
+| `questions` | question | `submission_id`, `question_id`, `position` (1–4, then 5 for an adaptive question), `type` (`process`/`code`), `concept`, `text`, `moment_id` (process questions), `code_file`, `code_start`, `code_end` (code questions), `rationale` and `strong_answer_points` (JSON list) from the question writer, `generator_provider`, `generator_model`, `prompt_version`, `origin` (`planned`/`adaptive`), `adaptive_focus` (`gap`/`inconsistency`/`stretch`) |
+| `answers` | answer | `submission_id`, `question_id`, `text`, `chars`, `words`, `submitted_at`, `mode` (`written`/`voice`) |
+| `voice_turns` | line of a voice check | `submission_id`, `question_id`, `position`, `role` (`tutor`/`student`), `kind` (`ask`, `follow_up`, `probe`, `clarify`, `hint`, `next`, `close`), `text`, and on tutor lines the tutor's private read of what the student has shown on that question so far: `understanding` (`solid`/`partial`/`unclear`/`none`), `gap` (what was missing), `covers` (JSON list of later questions the student already answered) |
 | `review_summaries` | reviewed submission | `submission_id`, `status`, `summary`, `notes`, `error`, `strong`, `partial`, `limited` (answer counts) |
 | `reviews` | reviewed answer | `submission_id`, `question_id`, `addresses_question` (1/0), `specificity`, `consistency`, `reasoning` (0–3 each), `total` (0–9), `level` (`strong`/`partial`/`limited`), `evidence_quotes` and `concerns` (JSON lists), `explanation`, `reviewer_provider`, `reviewer_model`, `prompt_version` |
 | `instructor_ratings` | rated question | `submission_id`, `question_id`, `agreement` (`agree`/`too-high`/`too-low`), `own_level`, `answer_note`, `question_useful` (1, 0 or empty), `question_note` |
 | `instructor_overall` | rated submission | `submission_id`, `note`, `follow_up` (1/0), `updated_at` |
 | `code_checks` | checked submission | `submission_id`, `status`, `works` (reviewer's verdict), `issue_count`, `error_count`, `provider`, `model`, `prompt_version`, `summary`, `notes`, `traces` (JSON inputs traced by hand) |
 | `code_issues` | problem found in the code | `submission_id`, `issue_id`, `severity`, `concept`, `title`, `code_file`/`code_start`/`code_end`, `what_happens`, `hints` (JSON), `explanation` (instructor only), `hint_count`, `hints_opened`, `hint_opened_at` (JSON), `reflection` (what the student wrote), `reflection_words`, `reflection_at` |
-| `ai_calls` | AI request | `submission_id`, `role` (`questions`/`review`/`code-check`), `attempt`, `at`, `provider`, `model`, `system_prompt`, `user_prompt`, `output` (JSON reply), `validation_errors` (JSON list), `input_tokens`, `output_tokens`: the dataset for comparing or fine-tuning models |
+| `ai_calls` | AI request | `submission_id`, `role` (`questions`/`review`/`code-check`, and for voice checks `tutor`/`adaptive`), `attempt`, `at`, `provider`, `model`, `system_prompt`, `user_prompt`, `output` (JSON reply), `validation_errors` (JSON list), `input_tokens`, `output_tokens`: the dataset for comparing or fine-tuning models |
 | `injection_signals` | flagged line | `submission_id`, `source` (`code`/`answers`), `file`, `line`, `text`: text that addressed an AI or grader |
 
 ### Views
@@ -191,6 +197,7 @@ The site picks its storage from `CODELAPSE_STORAGE`: `supabase` on Vercel, unset
 | `SUPABASE_URL`, `SUPABASE_SECRET_KEY` | from step 1 |
 | `CODELAPSE_INSTRUCTOR_PASSWORD` | the instructor password (e.g. the one in `apps/web/.env.local`) |
 | `CODELAPSE_AI_PROVIDER` and its key (`FEATHERLESS_API_KEY`, `OPENAI_API_KEY` or `ANTHROPIC_API_KEY`) | as for `npm run demo` |
+| `GROQ_API_KEY` (or another `CODELAPSE_STT_*` setting) | for the voice check; see **Voice check** in the README |
 
    Do not set `CODELAPSE_RESEARCH_SALT` there: the salt lives in Supabase's `settings` table, where the research views use it too.
 4. Give testers `https://<your-project>.vercel.app/courses/cs101/assignments/<id>`, where `<id>` is `a3-reverse` (C), `a3-reverse-py`, `a4-grades-py`, `a5-wordcount-py` (basic Python, one file) or `a6-library-py` (medium Python, two files: `library.py` and `main.py`). The instructor view is `/instructor`.
@@ -202,13 +209,13 @@ The site picks its storage from `CODELAPSE_STORAGE`: `supabase` on Vercel, unset
 
 ### Research data online
 
-The Supabase **Table Editor** and **SQL Editor** show the live data. Raw tables: `submissions`, `submission_docs` (one row per submission and record: questions, answers, evaluation, code_check, hint_progress, feedback) and `settings`. Views with the same columns as the research database: `v_submissions` (with participant codes), `v_questions`, `v_answers`, `v_reviews`, `v_review_summaries`, `v_code_checks`, `v_code_issues`, `v_instructor_ratings` and `v_answer_reviews`. The public (anon) key can read none of it.
+The Supabase **Table Editor** and **SQL Editor** show the live data. Raw tables: `submissions`, `submission_docs` (one row per submission and record: questions, answers, voice, evaluation, code_check, hint_progress, feedback) and `settings`. Views with the same columns as the research database: `v_submissions` (with participant codes), `v_questions`, `v_answers`, `v_reviews`, `v_review_summaries`, `v_code_checks`, `v_code_issues`, `v_instructor_ratings` and `v_answer_reviews`. `v_questions` lists a voice check's extra question after the four planned ones, with `origin` and `adaptive_focus`; run `schema.sql` again after updating the site so it does. The voice-check turns (`voice_turns`) are only in the SQLite file below. The public (anon) key can read none of it.
 
 For a SQLite file of everything, run `npm run research:db -- --from supabase`. To keep a full local copy, run `npm run data:pull -- --out <folder>`; that folder holds student code and answers, so keep it private.
 
 ### Before testers use it
 
-- Free Supabase projects pause after a week with no activity; restore them from the dashboard.
+- Free Supabase projects pause after a week with no activity, which takes the whole site down. A daily Vercel Cron job (`apps/web/vercel.json`) calls `/api/keepalive`, which reads the database once to keep it awake. Set `CRON_SECRET` in Vercel so only the cron job can call it. If the project pauses anyway, restore it from the Supabase dashboard.
 - Student code, recordings and answers are now stored by Vercel and Supabase (and still sent to the AI provider). Make sure testers' consent covers this.
 
 ## Data handling
@@ -217,6 +224,7 @@ For a SQLite file of everything, run `npm run research:db -- --from supabase`. T
 - **Pseudonymisation:** exports use participant codes made from a salted hash of each student id. The salt is `CODELAPSE_RESEARCH_SALT` if set, otherwise a random value saved in `research-salt.txt` in the data folder on the first export. Anyone with that salt and the class list can recompute the codes, so keep the file private and don't share it with the exports. Exports never contain names, student ids or code; answer text only when asked for.
 - **Deleting:** `npm run demo:reset` moves the data into `apps/web/data-archive-<date-time>`. Delete that folder yourself when the data is no longer needed under your consent terms.
 - **Data sent to the AI provider:** to write questions and review answers, the site sends each student's code, the decision moments from their recording (short code excerpts and build output) and their answers to the configured provider (Featherless by default; see **Choosing the AI** in the README). Names are not sent. Mention the provider in your consent form.
+- **Voice check:** the student's speech is sent to the speech-recognition provider (Groq by default) to be turned into text, and the tutor's lines are spoken by Featherless. The audio is not stored; the text is. Name both providers in your consent form.
 - **Instructor password:** the instructor pages and the export are behind the instructor password that `npm run demo` prints. Students have no sign-in, so run the site only on a trusted network, and stop it after the session.
 
 ## Known limitations

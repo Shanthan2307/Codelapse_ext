@@ -22,7 +22,7 @@ export async function GET(_request: Request, { params }: Params): Promise<NextRe
   return NextResponse.json({
     status: set?.status ?? 'pending',
     closesAt: record.questionsCloseAt,
-    questions: set?.status === 'ready' ? studentView(set) : [],
+    questions: set?.status === 'ready' ? studentView(set, answers) : [],
     answered: answers !== null,
     answers: answers?.answers ?? []
   });

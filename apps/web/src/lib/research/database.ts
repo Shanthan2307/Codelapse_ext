@@ -6,7 +6,8 @@ import { parseSessionLog } from '@codelapse/core';
 import { decodeBundle } from '@codelapse/core/node';
 import { COURSE, displayName } from '../course';
 import type { SubmissionRecord } from '../types';
-import type { AnswerSet, QuestionSet } from '../questions/types';
+import type { AnswerSet, GeneratedQuestion, QuestionSet } from '../questions/types';
+import type { VoiceSession } from '../voice/types';
 import type { EvaluationSet } from '../evaluation/types';
 import type { CodeCheck, HintProgress } from '../codecheck/types';
 import type { InstructorFeedback } from './feedback';
@@ -122,6 +123,7 @@ CREATE TABLE questions (
   moment_id TEXT, code_file TEXT, code_start INTEGER, code_end INTEGER,
   rationale TEXT, strong_answer_points TEXT,
   generator_provider TEXT, generator_model TEXT, prompt_version TEXT,
+  origin TEXT, adaptive_focus TEXT,
   PRIMARY KEY (submission_id, question_id)
 );
 
@@ -133,8 +135,15 @@ CREATE TABLE question_sets (
 
 CREATE TABLE answers (
   submission_id TEXT NOT NULL REFERENCES submissions(submission_id),
-  question_id TEXT NOT NULL, text TEXT, chars INTEGER, words INTEGER, submitted_at TEXT,
+  question_id TEXT NOT NULL, text TEXT, chars INTEGER, words INTEGER, submitted_at TEXT, mode TEXT,
   PRIMARY KEY (submission_id, question_id)
+);
+
+CREATE TABLE voice_turns (
+  submission_id TEXT NOT NULL REFERENCES submissions(submission_id),
+  question_id TEXT NOT NULL, position INTEGER NOT NULL, role TEXT, kind TEXT, text TEXT,
+  understanding TEXT, gap TEXT, covers TEXT,
+  PRIMARY KEY (submission_id, question_id, position)
 );
 
 CREATE TABLE reviews (
@@ -431,7 +440,12 @@ async function writeSubmission(
   const questions = await readJson<QuestionSet>(path.join(dir, 'questions.json'));
   if (questions) writeQuestions(db, record.id, questions);
   const answers = await readJson<AnswerSet>(path.join(dir, 'answers.json'));
-  if (answers) writeAnswers(db, record.id, answers);
+  if (answers) writeAnswers(db, record.id, answers, questions?.questions?.length ?? 0);
+  const voice = await readJson<VoiceSession>(path.join(dir, 'voice.json'));
+  if (voice) {
+    writeCalls(db, record.id, 'tutor', voice.provider, voice.model, voice.log ?? []);
+    writeCalls(db, record.id, 'adaptive', voice.provider, voice.model, voice.adaptiveLog ?? []);
+  }
   const evaluation = await readJson<EvaluationSet>(path.join(dir, 'evaluation.json'));
   if (evaluation) writeEvaluation(db, record.id, evaluation);
   const codeCheck = await readJson<CodeCheck>(path.join(dir, 'code-check.json'));
@@ -449,28 +463,41 @@ function writeQuestions(db: Database, id: string, set: QuestionSet): void {
     id, set.status ?? null, set.error ?? null, set.provider || null, set.model || null, set.promptVersion ?? null,
     iso(set.startedAt), iso(set.finishedAt), set.notesForInstructor ?? null
   );
-  const insert = db.prepare(
-    `INSERT OR IGNORE INTO questions (submission_id, question_id, position, type, concept, text, moment_id, code_file, code_start, code_end,
-       rationale, strong_answer_points, generator_provider, generator_model, prompt_version)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  );
-  (set.questions ?? []).forEach((q, i) => {
-    insert.run(
-      id, q.id, i + 1, q.type, q.concept ?? null, q.text, q.momentId ?? null,
-      q.codeRef?.file ?? null, q.codeRef?.startLine ?? null, q.codeRef?.endLine ?? null,
-      q.rationale ?? null, json(q.strongAnswerPoints), set.provider || null, set.model || null, set.promptVersion ?? null
-    );
-  });
+  (set.questions ?? []).forEach((q, i) => insertQuestion(db, id, q, i + 1, set.provider, set.model, set.promptVersion));
   writeCalls(db, id, 'questions', set.provider, set.model, set.log ?? []);
   writeSignals(db, id, 'code', set.injectionSignals ?? []);
 }
 
-function writeAnswers(db: Database, id: string, set: AnswerSet): void {
+function insertQuestion(db: Database, id: string, q: GeneratedQuestion, position: number, provider: string, model: string, promptVersion: string): void {
+  db.prepare(
+    `INSERT OR IGNORE INTO questions (submission_id, question_id, position, type, concept, text, moment_id, code_file, code_start, code_end,
+       rationale, strong_answer_points, generator_provider, generator_model, prompt_version, origin, adaptive_focus)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id, q.id, position, q.type, q.concept ?? null, q.text, q.momentId ?? null,
+    q.codeRef?.file ?? null, q.codeRef?.startLine ?? null, q.codeRef?.endLine ?? null,
+    q.rationale ?? null, json(q.strongAnswerPoints), provider || null, q.adaptive?.model ?? (model || null),
+    q.adaptive?.promptVersion ?? promptVersion ?? null, q.adaptive ? 'adaptive' : 'planned', q.adaptive?.focus ?? null
+  );
+}
+
+function writeAnswers(db: Database, id: string, set: AnswerSet, plannedCount: number): void {
   const insert = db.prepare(
-    'INSERT OR IGNORE INTO answers (submission_id, question_id, text, chars, words, submitted_at) VALUES (?, ?, ?, ?, ?, ?)'
+    'INSERT OR IGNORE INTO answers (submission_id, question_id, text, chars, words, submitted_at, mode) VALUES (?, ?, ?, ?, ?, ?, ?)'
   );
   for (const a of set.answers ?? []) {
-    insert.run(id, a.questionId, a.text, a.text.length, words(a.text), iso(set.submittedAt));
+    insert.run(id, a.questionId, a.text, a.text.length, words(a.text), iso(set.submittedAt), set.mode ?? 'written');
+  }
+  // Questions the voice tutor added are stored with the answers; list them with the planned ones.
+  (set.adaptiveQuestions ?? []).forEach((q, i) => insertQuestion(db, id, q, plannedCount + i + 1, 'featherless', '', ''));
+  const turn = db.prepare(
+    `INSERT OR IGNORE INTO voice_turns (submission_id, question_id, position, role, kind, text, understanding, gap, covers)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  for (const c of set.conversations ?? []) {
+    c.turns.forEach((t, i) => {
+      turn.run(id, c.questionId, i + 1, t.role, t.kind ?? null, t.text, t.read?.understanding ?? null, t.read?.gap ?? null, t.read ? json(t.read.covers) : null);
+    });
   }
 }
 
@@ -548,7 +575,7 @@ function writeFeedback(db: Database, id: string, feedback: InstructorFeedback): 
 function writeCalls(
   db: Database,
   id: string,
-  role: 'questions' | 'review' | 'code-check',
+  role: 'questions' | 'review' | 'code-check' | 'tutor' | 'adaptive',
   provider: string,
   model: string,
   log: { at: number; system: string; user: string; output: unknown; validationErrors: string[]; usage?: { inputTokens: number; outputTokens: number } }[]

@@ -6,7 +6,7 @@ import { processSubmission } from '../src/lib/processSubmission';
 import { findAssignment } from '../src/lib/course';
 import { generateQuestions } from '../src/lib/questions/generate';
 import { buildPrompt, planQuestions, sessionTime } from '../src/lib/questions/prompt';
-import { groundingProblems } from '../src/lib/questions/validate';
+import { citedLinesProblems, groundingProblems, wordingProblems } from '../src/lib/questions/validate';
 import { detectInjectionSignals } from '../src/lib/questions/injection';
 import { AnswerError, acceptAnswers, studentView } from '../src/lib/questions/answers';
 import { ClaudeQuestionModel, QuestionModel, QuestionModelError } from '../src/lib/questions/model';
@@ -102,6 +102,28 @@ describe('Question generation', () => {
     assert.match(model.prompts[1].user, /earlier attempt had these problems[\s\S]*Expected exactly 2 process and 2 code/);
   });
 
+  it('retries wording problems, then accepts them rather than leaving the student without questions', async () => {
+    const context = contextFor('honest-incremental');
+    const wordy = () => {
+      const out = validOutput(context);
+      out.questions[2] = { ...out.questions[2], question: 'What does the loop on line 8 do for "ab"?' };
+      return out;
+    };
+    const model = scriptedModel([wordy(), wordy()]);
+    const set = await generateQuestions(context, model);
+    assert.strictEqual(set.status, 'ready');
+    assert.strictEqual(model.prompts.length, 2, 'it still asks once more');
+    assert.match(model.prompts[1].user, /gives a line number/);
+    assert.match(set.log[1].validationErrors.join(), /gives a line number/, 'the problem is kept in the log');
+
+    // A usable first try is kept when the second has a real problem.
+    const broken = validOutput(context);
+    broken.questions[0].moment_id = 'invented-moment';
+    const fallback = await generateQuestions(context, scriptedModel([wordy(), broken]));
+    assert.strictEqual(fallback.status, 'ready');
+    assert.match(fallback.questions[2].text, /line 8/);
+  });
+
   it('rejects made-up moments, lines outside the file and repeats', async () => {
     const context = contextFor('honest-incremental');
     const bad = validOutput(context);
@@ -155,6 +177,58 @@ describe('The generator prompt', () => {
     assert.match(groundingProblems('Q', 'What happened 40 minutes into your session?', code, 62_000).join(), /40 minutes/);
     assert.deepStrictEqual(groundingProblems('Q', 'What happened about 1 minute into your session?', code, 62_000), []);
     assert.deepStrictEqual(groundingProblems('Q', 'Why compare the indices (i and j) like that?', code, 62_000), [], 'prose in brackets is not a call');
+  });
+
+  it('rejects long code quotes and line numbers, which read badly aloud and can point at the wrong code', () => {
+    assert.deepStrictEqual(wordingProblems('Q', 'What does `is_palindrome` return for an empty string, and why?'), []);
+    assert.deepStrictEqual(wordingProblems('Q', 'Why does `left` move past spaces in the highlighted loop?'), []);
+    assert.match(wordingProblems('Q', 'Why did you change `cleaned = [c for c in s if c.isalnum()]`?').join(), /backticks/);
+    assert.match(wordingProblems('Q', 'What does the comparison on line 8 do?').join(), /line number/);
+    assert.match(wordingProblems('Q', 'Why do lines 4-7 move the pointers?').join(), /line number/);
+  });
+
+  it('rejects a code question whose highlighted lines are not the code it talks about', () => {
+    const lines = [
+      'def is_palindrome(s: str) -> bool:',
+      '    left, right = 0, len(s) - 1',
+      '    while left < right:',
+      '        left += 1',
+      '    return True',
+      '',
+      'if __name__ == "__main__":',
+      '    tests = ["a", " "]',
+      '    assert is_palindrome(" ")'
+    ];
+    const question = 'With just one space, what are left and right at the start, and does the while loop run?';
+    assert.deepStrictEqual(citedLinesProblems('Q', question, lines, 2, 4), []);
+    assert.match(citedLinesProblems('Q', question, lines, 7, 9).join(), /"left", "right".*lines 7-9/);
+    assert.deepStrictEqual(citedLinesProblems('Q', 'What happens with an empty string, and why?', lines, 7, 9), [], 'no names, nothing to check');
+
+    // A live failure: a question about count_vowels citing its body, and #include counted as a name.
+    const c = [
+      '#include <ctype.h>',
+      '',
+      'int count_vowels(const char *s) {',
+      '    int n = 0;',
+      "    for (int i = 0; s[i] != '\\0'; i++) {",
+      '        switch (tolower((unsigned char)s[i])) {',
+      "        case 'a': n++;",
+      '        }',
+      '    }',
+      '    return n;',
+      '}'
+    ];
+    const vowels = 'For "Hi", which characters reach the case in count_vowels, and what does the include of ctype.h make possible?';
+    assert.deepStrictEqual(citedLinesProblems('Q', vowels, c, 6, 8), [], 'the enclosing function counts as cited');
+  });
+
+  it('asks for questions that need understanding and do not give the answer away', () => {
+    const { system } = buildPrompt(contextFor('honest-incremental'));
+    assert.match(system, /explain, predict or trace, not to confirm/);
+    assert.match(system, /Never put the explanation or the answer in the question/);
+    assert.match(system, /trace a small, concrete input/);
+    assert.match(system, /Do not give line numbers/);
+    assert.match(system, /can be answered by reading the code aloud/);
   });
 
   it('spells out times so a model cannot read seconds as minutes', () => {
