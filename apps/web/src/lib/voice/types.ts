@@ -78,6 +78,8 @@ export interface TranscriptionRecord {
   audioBytes: number;
   /** Empty when nothing was recognised and the student was asked to repeat. */
   chars: number;
+  /** The turn had stopped mid-sentence and this recording finished it; chars counts the whole turn. */
+  continued?: boolean;
 }
 
 export interface VoiceSession {

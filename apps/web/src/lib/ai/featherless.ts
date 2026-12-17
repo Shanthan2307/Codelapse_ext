@@ -37,6 +37,34 @@ export function createFeatherlessClient(): OpenAI {
   });
 }
 
+export interface FeatherlessOptions {
+  maxTokens?: number;
+  /** Extra request fields the provider understands, such as chat_template_kwargs. */
+  extraBody?: Record<string, unknown>;
+  /** Waits before each retry when Featherless answers that it is busy; one retry per entry. */
+  busyWaitsMs?: number[];
+}
+
+/**
+ * Featherless sometimes answers 503 (or 502, 504, 429) for a few seconds while
+ * a model is busy or loading. Those answers come back at once, so a few short
+ * waits get past them; a slow or timed-out request is not retried here.
+ */
+const BUSY_WAITS_MS = [1000, 2000, 4000];
+const BUSY_STATUS = new Set([429, 502, 503, 504]);
+
+async function whileBusy<T>(waitsMs: number[], request: () => Promise<T>): Promise<T> {
+  for (let i = 0; ; i++) {
+    try {
+      return await request();
+    } catch (err) {
+      const status = (err as { status?: unknown }).status;
+      if (i >= waitsMs.length || typeof status !== 'number' || !BUSY_STATUS.has(status)) throw err;
+      await new Promise((resolve) => setTimeout(resolve, waitsMs[i]));
+    }
+  }
+}
+
 /** Open models occasionally return malformed JSON; one more try usually fixes it. */
 const FORMAT_ATTEMPTS = 2;
 
@@ -52,13 +80,14 @@ export async function parseWithFeatherless<T extends z.ZodType>(
   formatName: string,
   prompt: { system: string; user: string },
   makeError: (message: string) => Error,
-  maxTokens = 8000
+  options: FeatherlessOptions = {}
 ): Promise<{ output: z.infer<T>; usage?: { inputTokens: number; outputTokens: number } }> {
+  const { maxTokens = 8000, extraBody = {}, busyWaitsMs = BUSY_WAITS_MS } = options;
   let lastProblem = '';
   for (let attempt = 1; attempt <= FORMAT_ATTEMPTS; attempt++) {
     let response;
     try {
-      response = await client.chat.completions.create({
+      response = await whileBusy(busyWaitsMs, () => client.chat.completions.create({
         model,
         max_tokens: maxTokens,
         temperature: 0.3,
@@ -66,8 +95,9 @@ export async function parseWithFeatherless<T extends z.ZodType>(
         messages: [
           { role: 'system', content: `${prompt.system}\n\nReply with JSON only, matching the requested schema exactly.` },
           { role: 'user', content: prompt.user }
-        ]
-      });
+        ],
+        ...extraBody
+      }));
     } catch (err) {
       throw makeError(describeOpenAIError(err, 'Featherless'));
     }

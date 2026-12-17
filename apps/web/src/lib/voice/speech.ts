@@ -171,3 +171,20 @@ export async function speakLatest(turns: { role: 'tutor' | 'student'; text: stri
     return null;
   }
 }
+
+/**
+ * Whether a transcribed turn stops mid-sentence. The recogniser ends every
+ * finished sentence with a full stop or question mark; in the pilot every
+ * spoken turn without one had been cut off by a pause ("...the last character
+ * and", "...is, uh,"). The page then keeps listening and the rest is joined on.
+ */
+export function looksUnfinished(text: string): boolean {
+  const t = text.trim();
+  return (t.match(/[A-Za-z0-9']+/g) ?? []).length >= 2 && !/[.?!]["')\]]*$/.test(t);
+}
+
+/** Joins the rest of a turn onto the part before the pause: "...loop, and" + "So I added" reads "...loop, and so I added". */
+export function joinTurn(before: string, rest: string): string {
+  const next = rest.trim().replace(/^([A-Z])(?=[a-z])/, (c) => c.toLowerCase());
+  return `${before.trim()} ${next}`.trim();
+}

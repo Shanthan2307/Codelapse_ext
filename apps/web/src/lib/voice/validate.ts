@@ -65,6 +65,10 @@ export interface CheckedReply {
  * nothing from the question writer's private notes, no personal questions, and
  * a read of the student's answer. The spoken text is cleaned of markdown either way.
  */
+/** A follow-up that asks for more of the same instead of about a gap ("say a little more", "explain your thinking"). */
+const ASKS_FOR_MORE =
+  /\b(say|tell me|talk) (a (little|bit) |some(thing)? )?more\b|\belaborate\b|\bthought process\b|\bhow (you|did you) (thought|think) (about|of)\b|\bexplain (your|that|this|it) (thinking|reasoning|again)\b|\bexpand on\b/i;
+
 export function checkTutorReply(output: unknown, question: GeneratedQuestion): CheckedReply {
   const problems: string[] = [];
   const raw = (output ?? {}) as { say?: unknown; move?: unknown; understanding?: unknown; gap?: unknown; covers?: unknown };
@@ -107,6 +111,9 @@ export function checkTutorReply(output: unknown, question: GeneratedQuestion): C
   if (/\blines?\s+\d+/i.test(say)) {
     problems.push('"say" gives a line number. Say "the highlighted lines" or describe the code in words.');
   }
+  if (move === 'follow_up' && ASKS_FOR_MORE.test(say)) {
+    problems.push('"say" asks the student to say more or explain their thinking again. Ask one short question about the specific gap, or choose "next" if there is none.');
+  }
   const sayWords = words(say);
   if (question.strongAnswerPoints.some((point) => sharesRun(sayWords, words(point), LEAK_WORDS))) {
     problems.push('"say" repeats the private question notes, which gives the answer away. Ask a question that points the student in a direction instead.');
@@ -115,10 +122,12 @@ export function checkTutorReply(output: unknown, question: GeneratedQuestion): C
 }
 
 /** Used when the model's replies could not be used: keeps the conversation going without giving anything away. */
-export function fallbackReply(canFollowUp: boolean): { say: string; move: TutorMove } {
-  return canFollowUp
-    ? { say: 'Take your time. Could you say a little more about how you thought about that?', move: 'follow_up' }
-    : { say: "Thanks for working through that with me. Let's go to the next one.", move: 'next' };
+/**
+ * Used when no usable reply came back. It moves on: a generic "say more" after
+ * an answer the tutor could not judge reads as pressing for no reason.
+ */
+export function fallbackReply(): { say: string; move: TutorMove } {
+  return { say: "Thanks for working through that with me. Let's go to the next one.", move: 'next' };
 }
 
 export interface AdaptiveCheckContext {

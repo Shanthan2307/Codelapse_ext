@@ -15,7 +15,6 @@ import {
   closeSession,
   currentQuestion,
   effectiveReply,
-  LIMITS,
   sessionQuestions,
   startSession,
   turnsFor,
@@ -155,7 +154,7 @@ export async function studentTurn(
     }
   }
   if (!reply) {
-    reply = fallbackReply((session.progress[question.id]?.followUps ?? 0) < LIMITS.followUps);
+    reply = fallbackReply();
     log[log.length - 1].fallback = true;
   }
 

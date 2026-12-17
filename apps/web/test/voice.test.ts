@@ -23,12 +23,13 @@ import {
   publicView,
   spokenText,
   startSession,
-  VoiceError
+  VoiceError,
+  MOVE_ON_LINE
 } from '../src/lib/voice/session';
 import { buildAdaptivePrompt, buildTutorPrompt } from '../src/lib/voice/prompt';
-import { checkAdaptiveQuestion, checkTutorReply, isVerdict, quotedInputs } from '../src/lib/voice/validate';
+import { checkAdaptiveQuestion, checkTutorReply, fallbackReply, isVerdict, quotedInputs } from '../src/lib/voice/validate';
 import type { GeneratedQuestion } from '../src/lib/questions/types';
-import { audioExtension, isLikelyNoise, latestTutorStart, sttConfig, vocabularyPrompt, voiceAvailable } from '../src/lib/voice/speech';
+import { audioExtension, isLikelyNoise, joinTurn, latestTutorStart, looksUnfinished, sttConfig, vocabularyPrompt, voiceAvailable } from '../src/lib/voice/speech';
 import { joinMp3Segments } from '../src/lib/voice/mp3';
 import { finishVoice, getVoiceSession, startVoice, studentTurn, tutorContext } from '../src/lib/voice/run';
 import type { TutorModel } from '../src/lib/voice/tutor';
@@ -299,7 +300,7 @@ describe('voice check: adaptive questioning', () => {
   });
 
   it('keeps the tutor\'s read of each answer, but never sends it to the student', () => {
-    const r = checkTutorReply(said('What happens with an empty string?', 'probe', 'solid'), set.questions[0]);
+    const r = checkTutorReply(said('Thanks for walking me through that.', 'next', 'solid'), set.questions[0]);
     assert.deepStrictEqual(r.problems, []);
     assert.deepStrictEqual(r.read, { understanding: 'solid', gap: '', covers: [] });
     assert.ok(
@@ -309,19 +310,63 @@ describe('voice check: adaptive questioning', () => {
     let s = startSession(set, 'm', 'v', 0);
     s = addStudentTurn(set, s, 'it swaps from both ends until they meet', 'voice', 1);
     s = applyTutorReply(set, s, { ...r }, 2);
-    assert.strictEqual(s.turns[s.turns.length - 1].read?.understanding, 'solid');
+    assert.strictEqual(s.turns[s.turns.length - 2].read?.understanding, 'solid');
     assert.ok(!JSON.stringify(publicView(s)).includes('understanding'));
   });
 
-  it('goes deeper once after a solid answer, then moves on', () => {
+  it('moves on after a solid answer, and asks about a gap only once', () => {
+    const gap = (understanding: TutorRead['understanding'], text: string): TutorRead => ({ understanding, gap: text, covers: [] });
+    // A solid answer moves on, whether the model wanted to go deeper or ask again.
+    for (const move of ['probe', 'follow_up'] as const) {
+      let s = startSession(set, 'm', 'v', 0);
+      s = addStudentTurn(set, s, 'a solid answer', 'voice', 1);
+      s = applyTutorReply(set, s, { say: 'What if the string were empty?', move, read: read('solid') }, 2);
+      assert.strictEqual(s.questionIndex, 1, `${move} after a solid answer becomes "next"`);
+      assert.strictEqual(s.turns[s.turns.length - 2].text, MOVE_ON_LINE);
+    }
+    // A follow-up with no named gap moves on too.
     let s = startSession(set, 'm', 'v', 0);
-    s = addStudentTurn(set, s, 'a solid answer', 'voice', 1);
-    s = applyTutorReply(set, s, { say: 'What if the string were empty?', move: 'probe', read: read('solid') }, 2);
-    assert.strictEqual(s.progress.q1.probes, 1);
+    s = addStudentTurn(set, s, 'a partial answer', 'voice', 1);
+    s = applyTutorReply(set, s, { say: 'Why is that?', move: 'follow_up', read: gap('partial', '') }, 2);
+    assert.strictEqual(s.questionIndex, 1, 'nothing specific to ask about');
+    // One follow-up about a named gap, then on.
+    s = startSession(set, 'm', 'v', 0);
+    s = addStudentTurn(set, s, 'a partial answer', 'voice', 1);
+    s = applyTutorReply(set, s, { say: 'What happens with one character?', move: 'follow_up', read: gap('partial', 'single character case') }, 2);
     assert.strictEqual(s.questionIndex, 0);
-    s = addStudentTurn(set, s, 'then the loop never runs', 'voice', 3);
-    s = applyTutorReply(set, s, { say: 'And with one character?', move: 'probe', read: read('solid') }, 4);
-    assert.strictEqual(s.questionIndex, 1, 'a second probe becomes "next"');
+    s = addStudentTurn(set, s, 'still partial', 'voice', 3);
+    s = applyTutorReply(set, s, { say: 'And with two?', move: 'follow_up', read: gap('partial', 'single character case') }, 4);
+    assert.strictEqual(s.questionIndex, 1, 'a second follow-up becomes "next"');
+  });
+
+  it('notices a spoken turn cut off mid-sentence, so the page keeps listening', () => {
+    // Real pilot turns cut off by a pause, and complete ones.
+    for (const t of [
+      'It checks the first and the last character and',
+      'If the current index of s is current, is, uh,',
+      'and therefore we will be able to',
+      'A student says,'
+    ]) {
+      assert.ok(looksUnfinished(t), t);
+    }
+    assert.strictEqual(joinTurn('a parenthesis was missing in the loop, and', 'So I added it.'), 'a parenthesis was missing in the loop, and so I added it.');
+    assert.strictEqual(joinTurn('and then', 'I added it.'), 'and then I added it.', '"I" stays a capital');
+    for (const t of ['Two names were waiting on the left and one was on the right.', 'Can you explain this question?', "That's all.", 'Yes', 'It returns True!']) {
+      assert.ok(!looksUnfinished(t), t);
+    }
+  });
+
+  it('never asks the student to say more or re-explain', () => {
+    for (const say of [
+      'Take your time. Could you say a little more about how you thought about that?',
+      'Can you elaborate on that?',
+      'Could you walk me through your thought process?',
+      'Can you explain your thinking again?'
+    ]) {
+      assert.ok(checkTutorReply(said(say, 'follow_up'), set.questions[0]).problems.some((p) => p.includes('say more')), say);
+    }
+    assert.deepStrictEqual(checkTutorReply(said('What happens with just one character?', 'follow_up'), set.questions[0]).problems, []);
+    assert.deepStrictEqual(fallbackReply().move, 'next', 'when no usable reply comes back, the tutor moves on');
   });
 
   it('moves on the second time the student says they have nothing more', () => {
@@ -412,8 +457,10 @@ describe('voice check: adaptive questioning', () => {
     assert.match(prompt.user, /Question 1: .*\n {2}Student said: first answer\n {2}your read: partial \(no why\)/);
     assert.match(prompt.user, /q3 \(question 3\):/);
     assert.ok(!/q2 \(question 2\)/.test(prompt.user), 'the current question is not listed as still to come');
-    assert.match(prompt.user, /probe 1 of 1 left/);
-    assert.match(prompt.system, /"probe": the answer is solid/);
+    assert.match(prompt.user, /follow_up 1 of 1 left/);
+    assert.ok(!/probe/.test(prompt.user + prompt.system), 'no harder questions after a solid answer');
+    assert.match(prompt.system, /"next": the answer is solid/);
+    assert.match(prompt.system, /Never ask them to say more, elaborate, explain their thinking/);
     const adaptive = buildAdaptivePrompt({
       assignmentTitle: 'A3',
       code: [{ name: 'reverse.c', content: CODE.toString('utf-8') }],
@@ -463,12 +510,12 @@ describe('voice check: answer review', () => {
     const extra = adaptiveQuestion(set);
     let t = startSession(set, 'm', 'v', 0);
     t = addStudentTurn(set, t, 'it swaps until the middle', 'voice', 1);
-    t = applyTutorReply(set, t, { say: 'What if it were empty?', move: 'probe', read: { understanding: 'solid', gap: 'SECRET-GAP', covers: [] } }, 2);
+    t = applyTutorReply(set, t, { say: 'What if it were empty?', move: 'follow_up', read: { understanding: 'partial', gap: 'SECRET-GAP', covers: [] } }, 2);
     const withExtra = answersFromSession(set, closeSession(set, t, 'student', 3), 4);
     const adaptiveSet = { ...withExtra, adaptiveQuestions: [extra], answers: [...withExtra.answers, { questionId: 'a1', text: 'it stays put' }] };
     const merged = buildEvaluatorPrompt({ ...context, questions: { ...set, questions: [...set.questions, extra] }, answers: adaptiveSet });
     assert.ok(merged.user.includes('<question id="a1" type="code" origin="adaptive" focus="gap">'));
-    assert.ok(merged.user.includes('Tutor (asked a harder question): What if it were empty?'));
+    assert.ok(merged.user.includes('Tutor (asked to say more): What if it were empty?'));
     assert.ok(!merged.user.includes('SECRET-GAP'), "the tutor's private read is not shown to the reviewer");
     assert.match(merged.user, /Review all 5 answers/);
     const written = buildEvaluatorPrompt({ ...context, answers: { submittedAt: 1, answers: answers.answers } });
@@ -607,9 +654,9 @@ describe('voice check: running a conversation', () => {
   it('falls back to a neutral line when the tutor keeps failing', async () => {
     await startVoice(rec.id);
     const s = await studentTurn(rec.id, 'hello', 'voice', null, scriptedTutor([new Error('timeout'), new Error('timeout')]));
-    const last = s.turns[s.turns.length - 1];
-    assert.strictEqual(last.kind, 'follow_up');
-    assert.match(last.text, /say a little more/);
+    const last = s.turns[s.turns.length - 2];
+    assert.strictEqual(last.kind, 'next', 'it moves on instead of asking for more');
+    assert.match(last.text, /next one/);
     assert.ok(s.log[s.log.length - 1].fallback);
   });
 
