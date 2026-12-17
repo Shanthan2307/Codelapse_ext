@@ -345,13 +345,15 @@ describe('voice check: adaptive questioning', () => {
       'It checks the first and the last character and',
       'If the current index of s is current, is, uh,',
       'and therefore we will be able to',
-      'A student says,'
+      'A student says,',
+      'Left starts at 0 and right at the end, so it swaps a and C, and then, um.',
+      'I used tolower and.'
     ]) {
       assert.ok(looksUnfinished(t), t);
     }
     assert.strictEqual(joinTurn('a parenthesis was missing in the loop, and', 'So I added it.'), 'a parenthesis was missing in the loop, and so I added it.');
     assert.strictEqual(joinTurn('and then', 'I added it.'), 'and then I added it.', '"I" stays a capital');
-    for (const t of ['Two names were waiting on the left and one was on the right.', 'Can you explain this question?', "That's all.", 'Yes', 'It returns True!']) {
+    for (const t of ['Two names were waiting on the left and one was on the right.', 'So it matches the case for a.', 'I think so.', 'Can you explain this question?', "That's all.", 'Yes', 'It returns True!']) {
       assert.ok(!looksUnfinished(t), t);
     }
   });
