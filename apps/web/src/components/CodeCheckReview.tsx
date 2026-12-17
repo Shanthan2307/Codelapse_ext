@@ -2,7 +2,7 @@ import type { CodeCheck, HintProgress } from '@/lib/codecheck/types';
 import { AutoRefresh } from './AutoRefresh';
 import { CodeExcerpts } from './CodeExcerpts';
 import { RetryButton } from './RetryButton';
-import { formatDateTime } from './format';
+import { LocalTime } from './LocalTime';
 
 const STATUS_TEXT: Record<CodeCheck['status'], string> = { pending: 'Checking', ready: 'Ready', failed: 'Failed' };
 
@@ -109,7 +109,8 @@ export function CodeCheckReview({
                   {issue.hints.map((hint, k) => (
                     <li key={k} className="cc-hint" style={k < shown ? undefined : { opacity: 0.55 }}>
                       <span className="cc-hint-n">
-                        Hint {k + 1} {k < shown ? (k === 0 ? '· shown' : `· opened ${p?.revealedAt[k - 1] ? formatDateTime(p.revealedAt[k - 1]) : ''}`) : '· not opened'}
+                        Hint {k + 1}{' '}
+                        {k < shown ? (k === 0 ? '· shown' : <>· opened {p?.revealedAt[k - 1] ? <LocalTime value={p.revealedAt[k - 1]} /> : ''}</>) : '· not opened'}
                       </span>
                       {hint}
                     </li>
@@ -119,7 +120,7 @@ export function CodeCheckReview({
                 {p?.reflection ? (
                   <p className="answer-readonly">
                     {p.reflection}
-                    {p.reflectionAt && <span className="muted"> ({formatDateTime(p.reflectionAt)})</span>}
+                    {p.reflectionAt && <span className="muted"> (<LocalTime value={p.reflectionAt} />)</span>}
                   </p>
                 ) : (
                   <p className="muted">Nothing written yet.</p>

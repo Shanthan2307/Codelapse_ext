@@ -12,6 +12,7 @@ import {
   testerId,
   type Language
 } from '@/lib/course';
+import { LocalTime } from './LocalTime';
 
 /** Mirrors the server's limits, so problems show up before the upload starts. */
 const MAX_RECORDING_BYTES = 25 * 1024 * 1024;
@@ -20,7 +21,7 @@ const NAME_KEY = 'codelapse-tester-name';
 
 export interface PreviousSubmission {
   id: string;
-  submittedAt: string;
+  submittedAt: number;
 }
 
 export interface ProgramChoice {
@@ -246,7 +247,7 @@ export function SubmitPanel({ assignmentId: initialAssignment, assignments, prev
 
           {mine && (
             <p className="returning">
-              You already submitted on {mine.submittedAt}.{' '}
+              You already submitted on <LocalTime value={mine.submittedAt} />.{' '}
               <Link href={`/submissions/${mine.id}`}>Open your latest submission</Link>, or submit again below.
             </p>
           )}

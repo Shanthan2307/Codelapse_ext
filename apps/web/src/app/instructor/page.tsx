@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { CourseShell } from '@/components/CourseShell';
-import { formatCount, formatDuration, formatShortDateTime, plural } from '@/components/format';
+import { formatCount, formatDuration, plural } from '@/components/format';
+import { LocalTime } from '@/components/LocalTime';
 import { COMPILED, COURSE, displayName, selectedAssignment } from '@/lib/course';
 import { getAnswers, getEvaluation, getQuestionSet, latestSubmissions } from '@/lib/store';
 import { agreeingSignalNames, buildCohort } from '@/lib/cohort';
@@ -144,7 +145,9 @@ export default async function InstructorPage({ searchParams }: { searchParams: P
                       </Link>
                     )}
                   </th>
-                  <td className="nowrap">{formatShortDateTime(s.submittedAt)}</td>
+                  <td className="nowrap">
+                    <LocalTime value={s.submittedAt} short />
+                  </td>
                   <td className="nowrap">
                     {formatDuration(s.recording.recordedMs)}
                     <span className="sub">{plural(s.recording.sessionCount, 'session')}</span>

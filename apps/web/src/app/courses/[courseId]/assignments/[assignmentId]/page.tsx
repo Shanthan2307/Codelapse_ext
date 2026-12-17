@@ -25,7 +25,7 @@ export default async function AssignmentPage({
       COURSE.assignments.map(async (a) => [
         a.id,
         Object.fromEntries(
-          (await latestSubmissions(a.id)).map((s) => [s.studentId, { id: s.id, submittedAt: formatDateTime(s.submittedAt) }])
+          (await latestSubmissions(a.id)).map((s) => [s.studentId, { id: s.id, submittedAt: s.submittedAt }])
         )
       ])
     )

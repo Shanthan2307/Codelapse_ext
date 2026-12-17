@@ -1,6 +1,6 @@
 import { notFound } from 'next/navigation';
 import { CourseShell } from '@/components/CourseShell';
-import { formatClock, formatCount, formatDateTime, formatDuration, plural } from '@/components/format';
+import { formatClock, formatCount, formatDuration, plural } from '@/components/format';
 import { displayName, findAssignment } from '@/lib/course';
 import { getAnswers, getCodeCheck, getEvaluation, getHintProgress, getQuestionSet, getSubmission, readSubmittedCode } from '@/lib/store';
 import { CodeCheckReview } from '@/components/CodeCheckReview';
@@ -21,6 +21,7 @@ import { emptyFeedback, getFeedback } from '@/lib/research/feedback';
 import type { AnswerEvaluation, EvaluationSet } from '@/lib/evaluation/types';
 import type { FileCheck, Moment } from '@/lib/types';
 import type { AnswerConversation, TutorRead } from '@/lib/voice/types';
+import { LocalTime } from '@/components/LocalTime';
 
 export const dynamic = 'force-dynamic';
 
@@ -78,7 +79,7 @@ export default async function InstructorSubmissionPage({ params }: { params: Pro
         {displayName(submission)}: {assignment?.title ?? submission.assignmentId}
       </h1>
       <p className="lead">
-        Submitted {formatDateTime(submission.submittedAt)}. Everything below describes what the recording shows. It
+        Submitted <LocalTime value={submission.submittedAt} />. Everything below describes what the recording shows. It
         is not a judgement: you decide what it means.
       </p>
       <p>
@@ -130,7 +131,7 @@ export default async function InstructorSubmissionPage({ params }: { params: Pro
         </dl>
         <p className="hint">
           Bulk inserted means one edit added many characters at once: a paste, autocomplete or formatting. Folder
-          &ldquo;{recording.folderName}&rdquo;, exported {formatDateTime(recording.bundleCreatedAt)} with CodeLapse{' '}
+          &ldquo;{recording.folderName}&rdquo;, exported <LocalTime value={recording.bundleCreatedAt} /> with CodeLapse{' '}
           {recording.extensionVersion}.
         </p>
       </section>
@@ -336,11 +337,20 @@ function QuestionsSection({
       </h2>
       <p className="hint">
         {set?.model ? `Written by ${set.model} (prompt ${set.promptVersion}). ` : ''}
-        {answers
-          ? `Answers received ${formatDateTime(answers.submittedAt)}${answers.mode === 'voice' ? ', in a voice conversation with the tutor' : ''}.`
-          : closed
-            ? `Answers closed ${formatDateTime(closesAt)} without a reply.`
-            : `Answers close ${formatDateTime(closesAt)}.`}
+        {answers ? (
+          <>
+            Answers received <LocalTime value={answers.submittedAt} />
+            {answers.mode === 'voice' ? ', in a voice conversation with the tutor' : ''}.
+          </>
+        ) : closed ? (
+          <>
+            Answers closed <LocalTime value={closesAt} /> without a reply.
+          </>
+        ) : (
+          <>
+            Answers close <LocalTime value={closesAt} />.
+          </>
+        )}
       </p>
 
       {status === 'pending' && <p className="muted">The questions are being prepared. Refresh in a minute.</p>}
@@ -588,11 +598,17 @@ function SummaryStrip({
       <div className="summary-item">
         <span className="summary-label">Answers</span>
         <span>
-          {answers
-            ? `Received ${formatDateTime(answers.submittedAt)}`
-            : closed
-              ? 'Closed without a reply'
-              : `Open until ${formatDateTime(closesAt)}`}
+          {answers ? (
+            <>
+              Received <LocalTime value={answers.submittedAt} />
+            </>
+          ) : closed ? (
+            'Closed without a reply'
+          ) : (
+            <>
+              Open until <LocalTime value={closesAt} />
+            </>
+          )}
         </span>
       </div>
       <div className="summary-item">

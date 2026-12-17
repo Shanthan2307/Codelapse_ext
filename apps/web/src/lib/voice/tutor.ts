@@ -6,6 +6,9 @@ import { FEATHERLESS_BASE_URL, parseWithFeatherless } from '../ai/featherless';
  * The tutor must answer while the student waits, so each request gets a short
  * timeout and no automatic retry; a failed reply falls back to a fixed line.
  */
+/** Asks DeepSeek's chat template to answer directly, without a reasoning section. */
+const NO_THINKING = { chat_template_kwargs: { thinking: false } };
+
 export const TUTOR_TIMEOUT_MS = 25_000;
 
 /**
@@ -72,11 +75,20 @@ export class FeatherlessTutorModel implements TutorModel {
   }
 
   reply(prompt: { system: string; user: string }) {
-    // A reply is about 60 tokens; the cap stops a runaway reply from keeping the student waiting.
-    return parseWithFeatherless(this.client, this.model, tutorReplySchema, 'tutor_reply', prompt, (m) => new TutorModelError(m), 600);
+    // Thinking off: the reply's own "gap" field is where the model works things out,
+    // and with it the tutor judged students as accurately as with thinking, in half
+    // the time (a reply is about 60 tokens). The cap is generous so that, should the
+    // provider turn thinking back on, replies are slower but never cut off.
+    return parseWithFeatherless(this.client, this.model, tutorReplySchema, 'tutor_reply', prompt, (m) => new TutorModelError(m), {
+      maxTokens: 3000,
+      extraBody: NO_THINKING,
+      // The student is waiting: one quick retry if Featherless is busy.
+      busyWaitsMs: [300]
+    });
   }
 
   adaptiveQuestion(prompt: { system: string; user: string }) {
-    return parseWithFeatherless(this.client, this.model, adaptiveQuestionSchema, 'adaptive_question', prompt, (m) => new TutorModelError(m), 1000);
+    // Written once per check, so it may think: room for that, and for the question.
+    return parseWithFeatherless(this.client, this.model, adaptiveQuestionSchema, 'adaptive_question', prompt, (m) => new TutorModelError(m), { maxTokens: 8000, busyWaitsMs: [500, 1000] });
   }
 }

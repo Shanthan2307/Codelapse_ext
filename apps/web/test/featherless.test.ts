@@ -1,6 +1,7 @@
 import * as assert from 'assert';
 import type OpenAI from 'openai';
-import { DEFAULT_FEATHERLESS_MODEL, FEATHERLESS_BASE_URL, createFeatherlessClient, parseJson } from '../src/lib/ai/featherless';
+import { DEFAULT_FEATHERLESS_MODEL, FEATHERLESS_BASE_URL, createFeatherlessClient, parseJson, parseWithFeatherless } from '../src/lib/ai/featherless';
+import { z } from 'zod';
 import { aiProvider } from '../src/lib/ai/provider';
 import { FeatherlessQuestionModel } from '../src/lib/questions/model';
 import { FeatherlessEvaluatorModel } from '../src/lib/evaluation/model';
@@ -53,6 +54,36 @@ describe('Featherless models', () => {
   it('reports a cut-off reply and a refusal clearly', async () => {
     await assert.rejects(new FeatherlessQuestionModel({ client: scripted([reply(valid, 'length')]) }).generate(prompt), /ran out of room/);
     await assert.rejects(new FeatherlessQuestionModel({ client: scripted([reply(null, 'stop', 'no')]) }).generate(prompt), /declined/);
+  });
+
+  it('waits out a few "busy" answers, but not other errors', async () => {
+    const busy = Object.assign(new Error('503 Service Unavailable'), { status: 503 });
+    let calls = 0;
+    const flaky = (failures: Error[]) =>
+      ({
+        chat: {
+          completions: {
+            create: async () => {
+              calls++;
+              const next = failures.shift();
+              if (next) throw next;
+              return reply(JSON.stringify({ ok: true }));
+            }
+          }
+        }
+      }) as unknown as OpenAI;
+    const schema = z.object({ ok: z.boolean() });
+    const fail = (m: string) => new Error(m);
+    const r = await parseWithFeatherless(flaky([busy, busy]), 'm', schema, 'x', prompt, fail, { busyWaitsMs: [1, 1] });
+    assert.deepStrictEqual(r.output, { ok: true });
+    assert.strictEqual(calls, 3);
+    calls = 0;
+    await assert.rejects(parseWithFeatherless(flaky([busy, busy, busy]), 'm', schema, 'x', prompt, fail, { busyWaitsMs: [1, 1] }));
+    assert.strictEqual(calls, 3, 'gives up after the waits');
+    calls = 0;
+    const bad = Object.assign(new Error('400 Bad Request'), { status: 400 });
+    await assert.rejects(parseWithFeatherless(flaky([bad]), 'm', schema, 'x', prompt, fail, { busyWaitsMs: [1, 1] }));
+    assert.strictEqual(calls, 1, 'other errors are not retried');
   });
 
   it('reads JSON with or without a code fence', () => {

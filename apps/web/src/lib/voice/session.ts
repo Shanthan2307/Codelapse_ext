@@ -4,13 +4,14 @@ import type { AnswerConversation, QuestionProgress, TutorMove, TutorRead, VoiceP
 
 /** Per question: how often the tutor may do each thing before the conversation moves on. */
 export const LIMITS = {
-  followUps: 2,
+  /** One question about a gap; after that the tutor moves on rather than pressing. */
+  followUps: 1,
   hints: 2,
   clarifications: 2,
-  /** Harder questions after a solid answer. */
-  probes: 1,
+  /** Harder questions after a solid answer: none, a solid answer moves on (the extra question at the end can stretch). */
+  probes: 0,
   /** After this many student turns on one question, the next question is asked whatever the tutor chose. */
-  studentTurns: 6,
+  studentTurns: 4,
   /** Extra questions the tutor may write at the end, from the student's answers. */
   adaptiveQuestions: 1
 } as const;
@@ -172,11 +173,14 @@ export function isGivingUp(text: string): boolean {
 export function effectiveReply(
   set: QuestionSet,
   session: VoiceSession,
-  reply: { say: string; move: TutorMove }
+  reply: { say: string; move: TutorMove; read?: TutorRead }
 ): { say: string; move: TutorMove } {
   const question = currentQuestion(set, session);
   const progress = { ...emptyProgress(), ...session.progress[question.id] };
+  // A follow-up needs a gap to ask about: none after a solid answer, none without a named gap.
+  const nothingToAsk = reply.move === 'follow_up' && !!reply.read && (reply.read.understanding === 'solid' || !reply.read.gap.trim());
   const overLimit =
+    nothingToAsk ||
     (reply.move === 'follow_up' && progress.followUps >= LIMITS.followUps) ||
     (reply.move === 'hint' && progress.hints >= LIMITS.hints) ||
     (reply.move === 'clarify' && progress.clarifications >= LIMITS.clarifications) ||

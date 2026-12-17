@@ -21,6 +21,8 @@ const END_OF_TURN_MS = 1400;
 const MAX_TURN_MS = 90_000;
 /** Speech must last this long before a turn counts as started (ignores clicks and coughs). */
 const MIN_SPEECH_MS = 250;
+/** After a turn that stopped mid-sentence, how long to wait for the student to go on before replying to what they said. */
+const CONTINUE_WAIT_MS = 2500;
 const NO_ANSWER = '(No answer given.)';
 
 export interface VoiceAnswers {
@@ -148,11 +150,20 @@ export function VoiceCheck({
 
   // Declared below; refs break the cycle between speaking, listening and sending.
   const speakFromRef = useRef<(from: number, audio?: ReplyAudio) => void>(() => undefined);
-  const listenRef = useRef<() => void>(() => undefined);
+  const listenRef = useRef<(continuing?: boolean) => void>(() => undefined);
+  /** What the student said before pausing mid-sentence; the rest of the turn is joined on. */
+  const pendingRef = useRef<string | null>(null);
 
   const handleReply = useCallback(
     async (response: Response) => {
-      const json = (await response.json().catch(() => ({}))) as { error?: string; heard?: string; retry?: boolean; session?: VoicePublic; audio?: ReplyAudio };
+      const json = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        heard?: string;
+        retry?: boolean;
+        waiting?: boolean;
+        session?: VoicePublic;
+        audio?: ReplyAudio;
+      };
       if (!response.ok) {
         setError(json.error ?? 'Something went wrong. Try again.');
         if (response.status === 410 || response.status === 409) {
@@ -161,6 +172,12 @@ export function VoiceCheck({
         }
         if (typingRef.current) setPhase('typing');
         else listenRef.current();
+        return;
+      }
+      if (json.waiting && json.heard) {
+        // They paused mid-sentence: keep listening for the rest.
+        pendingRef.current = json.heard;
+        listenRef.current(true);
         return;
       }
       if (json.retry || !json.session) {
@@ -183,6 +200,8 @@ export function VoiceCheck({
       const form = new FormData();
       const ext = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm';
       form.append('audio', blob, `turn.${ext}`);
+      if (pendingRef.current) form.append('before', pendingRef.current);
+      pendingRef.current = null;
       try {
         await handleReply(await fetch(`/api/submissions/${submissionId}/voice/turn`, { method: 'POST', body: form }));
       } catch {
@@ -193,8 +212,30 @@ export function VoiceCheck({
     [handleReply, submissionId]
   );
 
+  /** The student did not go on after pausing mid-sentence: reply to what they said. */
+  const sendPending = useCallback(async () => {
+    const text = pendingRef.current;
+    pendingRef.current = null;
+    if (!text) return;
+    setPhase('thinking');
+    try {
+      await handleReply(
+        await fetch(`/api/submissions/${submissionId}/voice/turn`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, spoken: true })
+        })
+      );
+    } catch {
+      setError('Your answer could not be sent. Check your connection and try again.');
+      listenRef.current();
+    }
+  }, [handleReply, submissionId]);
+
   const sendText = useCallback(async () => {
-    const text = draft.trim();
+    const pending = pendingRef.current;
+    pendingRef.current = null;
+    const text = [pending, draft.trim()].filter(Boolean).join(' ');
     if (!text) {
       setError('Type your answer first.');
       return;
@@ -225,7 +266,7 @@ export function VoiceCheck({
     recorder.stop();
   }, []);
 
-  const listen = useCallback(() => {
+  const listen = useCallback((continuing = false) => {
     if (unmountedRef.current) return;
     const stream = streamRef.current;
     if (!stream || typingRef.current) {
@@ -274,6 +315,11 @@ export function VoiceCheck({
         lastVoice = t;
       }
       const spoke = speechMs >= MIN_SPEECH_MS;
+      if (continuing && !spoke && t - started > CONTINUE_WAIT_MS) {
+        stopRecording(false);
+        void sendPending();
+        return;
+      }
       if ((spoke && t - lastVoice > END_OF_TURN_MS) || t - started > MAX_TURN_MS) {
         stopRecording(spoke);
         if (!spoke) {
@@ -282,7 +328,7 @@ export function VoiceCheck({
         }
       }
     }, 50);
-  }, [sendAudio, stopRecording]);
+  }, [sendAudio, sendPending, stopRecording]);
   listenRef.current = listen;
 
   // ---- Speaking ----
@@ -427,6 +473,7 @@ export function VoiceCheck({
 
   async function end() {
     setConfirmEnd(false);
+    pendingRef.current = null;
     stopSpeaking();
     stopRecording(false);
     setPhase('thinking');
