@@ -180,8 +180,14 @@ export async function speakLatest(turns: { role: 'tutor' | 'student'; text: stri
  */
 export function looksUnfinished(text: string): boolean {
   const t = text.trim();
-  return (t.match(/[A-Za-z0-9']+/g) ?? []).length >= 2 && !/[.?!]["')\]]*$/.test(t);
+  if ((t.match(/[A-Za-z0-9']+/g) ?? []).length < 2) return false;
+  // The recogniser sometimes closes a cut-off with a full stop anyway ("...and then, um."),
+  // so a turn ending on a filler or a joining word counts as unfinished too.
+  return !/[.?!]["')\]]*$/.test(t) || TRAILING_FILLER.test(t);
 }
+
+/** Words a finished answer does not end on. Not "so" ("I think so.") or "a" ("the case for a."). */
+const TRAILING_FILLER = /\b(um+|uh+|erm|er|hmm+|and|or|but|because|the|of)[.,]?\s*$/i;
 
 /** Joins the rest of a turn onto the part before the pause: "...loop, and" + "So I added" reads "...loop, and so I added". */
 export function joinTurn(before: string, rest: string): string {
