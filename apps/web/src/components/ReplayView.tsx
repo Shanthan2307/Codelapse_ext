@@ -5,6 +5,7 @@ import { computeSessionAnalytics, Session } from '@codelapse/core';
 import { ActivityChart, MetricsRow, TimelapsePlayer } from '@codelapse/replay';
 import '@codelapse/replay/styles.css';
 import './replay-embed.css';
+import { LocalTime } from './LocalTime';
 
 interface ReplayViewProps {
   sessions: Session[];
@@ -41,7 +42,7 @@ export function ReplayView({ sessions, initialSessionId, initialMs = 0 }: Replay
                 className={`btn ${i === index ? '' : 'btn-secondary'}`}
                 onClick={() => setIndex(i)}
               >
-                Session {i + 1} · {new Date(s.startTime).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
+                Session {i + 1} · <LocalTime value={s.startTime} short />
               </button>
             ))}
           </div>

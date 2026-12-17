@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { StudentQuestion } from '@/lib/questions/types';
 import type { VoicePublic } from '@/lib/voice/types';
-import { formatDateTime } from './format';
+import { LocalTime } from './LocalTime';
 import { CodeExcerpts } from './CodeExcerpts';
 import { VoiceCheck } from './VoiceCheck';
 
@@ -157,7 +157,7 @@ export function QuestionsForm({
           <span className="spinner" aria-hidden="true" /> Preparing your questions…
         </p>
         <p className="muted">
-          This usually takes under a minute. Answer before <strong>{formatDateTime(state.closesAt)}</strong>, one
+          This usually takes under a minute. Answer before <strong><LocalTime value={state.closesAt} /></strong>, one
           hour after you submitted.
         </p>
       </section>
@@ -186,7 +186,7 @@ export function QuestionsForm({
       <section className="card questions">
         <h2>Your answers</h2>
         <div className="notice notice-success" role="status">
-          Answers received{state.answeredAt ? ` at ${formatDateTime(state.answeredAt)}` : ''}. Thank you.
+          Answers received{state.answeredAt ? <> at <LocalTime value={state.answeredAt} /></> : ''}. Thank you.
         </div>
         <ol className="question-list">
           {state.questions.map((q) => (
@@ -211,7 +211,7 @@ export function QuestionsForm({
       <section className="card questions">
         <h2>Four questions about your work</h2>
         <p>
-          The time to answer has ended. Answers closed at {formatDateTime(state.closesAt)}, one hour after you
+          The time to answer has ended. Answers closed at <LocalTime value={state.closesAt} />, one hour after you
           submitted.
         </p>
       </section>
@@ -256,7 +256,7 @@ export function QuestionsForm({
         </p>
       </div>
       <p className="muted">
-        Answer in your own words, in a few sentences each. Answers close at {formatDateTime(state.closesAt)}. Your
+        Answer in your own words, in a few sentences each. Answers close at <LocalTime value={state.closesAt} />. Your
         drafts are kept in this browser until you submit.
       </p>
       {voice.available && (

@@ -1,7 +1,7 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { CourseShell } from '@/components/CourseShell';
-import { formatCount, formatDateTime, formatDuration, plural } from '@/components/format';
+import { formatCount, formatDuration, plural } from '@/components/format';
 import { COURSE, displayName, findAssignment } from '@/lib/course';
 import { getAnswers, getCodeCheck, getHintProgress, getQuestionSet, getSubmission } from '@/lib/store';
 import { studentCodeCheck } from '@/lib/codecheck/progress';
@@ -11,6 +11,7 @@ import { QuestionsForm, QuestionsState } from '@/components/QuestionsForm';
 import { getVoiceSession } from '@/lib/voice/run';
 import { publicView } from '@/lib/voice/session';
 import { voiceAvailable } from '@/lib/voice/speech';
+import { LocalTime } from '@/components/LocalTime';
 
 export const dynamic = 'force-dynamic';
 
@@ -51,7 +52,7 @@ export default async function SubmissionPage({ params }: { params: Promise<{ id:
     >
       <div className="notice notice-success" role="status">
         <strong>Submission received.</strong> {displayName(submission)}'s submission for{' '}
-        {assignment?.title ?? 'this assignment'} was received on {formatDateTime(submission.submittedAt)}.
+        {assignment?.title ?? 'this assignment'} was received on <LocalTime value={submission.submittedAt} />.
       </div>
 
       <h1>Your submission</h1>

@@ -1,7 +1,7 @@
 import type { AuthorshipReport, AuthorshipSignal } from '@codelapse/core';
 import type { ExternalAiCheck } from '@/lib/aidetect/types';
 import { AutoRefresh } from './AutoRefresh';
-import { formatDateTime } from './format';
+import { LocalTime } from './LocalTime';
 
 export const LEVEL_LABELS: Record<AuthorshipReport['level'], string> = {
   low: 'Few signs',
@@ -153,7 +153,7 @@ function ExternalResult({ check, enabled }: { check: ExternalAiCheck | null; ena
     return (
       <p className="muted">
         <AutoRefresh everyMs={30_000} />
-        Outside detector (Codequiry): checking since {formatDateTime(check.startedAt)}. It usually takes 2 to 10
+        Outside detector (Codequiry): checking since <LocalTime value={check.startedAt} />. It usually takes 2 to 10
         minutes; this page checks again every 30 seconds.
       </p>
     );
