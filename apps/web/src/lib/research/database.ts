@@ -578,7 +578,7 @@ function writeCalls(
   role: 'questions' | 'review' | 'code-check' | 'tutor' | 'adaptive',
   provider: string,
   model: string,
-  log: { at: number; system: string; user: string; output: unknown; validationErrors: string[]; usage?: { inputTokens: number; outputTokens: number } }[]
+  log: { at: number; system: string; user: string; output: unknown; validationErrors: string[]; usage?: { inputTokens: number; outputTokens: number }; model?: string }[]
 ): void {
   const insert = db.prepare(
     `INSERT OR IGNORE INTO ai_calls (submission_id, role, attempt, at, provider, model, system_prompt, user_prompt, output, validation_errors,
@@ -587,7 +587,7 @@ function writeCalls(
   );
   log.forEach((call, i) => {
     insert.run(
-      id, role, i + 1, iso(call.at), provider || null, model || null, call.system ?? null, call.user ?? null,
+      id, role, i + 1, iso(call.at), provider || null, call.model || model || null, call.system ?? null, call.user ?? null,
       json(call.output), json(call.validationErrors), call.usage?.inputTokens ?? null, call.usage?.outputTokens ?? null
     );
   });

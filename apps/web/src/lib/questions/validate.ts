@@ -73,7 +73,8 @@ export function validateQuestions(
       } else {
         styleProblems.push(...citedLinesProblems(label, text, lines, ref.start_line, ref.end_line));
         const key = `${ref.file}:${ref.start_line}-${ref.end_line}`;
-        if (usedRanges.includes(key)) problems.push(`${label} asks about the same lines as another question.`);
+        // Retried, then accepted: a short program may have only one or two places worth asking about.
+        if (usedRanges.includes(key)) styleProblems.push(`${label} asks about the same lines as another question.`);
         usedRanges.push(key);
         excerpts = [codeExcerpt(ref.file, lines, ref.start_line, ref.end_line)];
       }
