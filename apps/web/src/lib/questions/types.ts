@@ -80,6 +80,8 @@ export interface GenerationAttempt {
   output: unknown;
   validationErrors: string[];
   usage?: { inputTokens: number; outputTokens: number };
+  /** The model that wrote this attempt, when a fallback was used. */
+  model?: string;
 }
 
 export interface InjectionSignal {

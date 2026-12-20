@@ -40,6 +40,11 @@ export async function generateQuestions(
       const result = await model.generate(prompt);
       entry.output = result.output;
       entry.usage = result.usage;
+      if (result.model) {
+        // A fallback model may have written this attempt (see FeatherlessQuestionModel).
+        entry.model = result.model;
+        set.model = result.model;
+      }
       const checked = validateQuestions(result.output, context);
       entry.validationErrors = [...checked.problems, ...checked.styleProblems];
       if (checked.problems.length === 0 && checked.styleProblems.length === 0) {

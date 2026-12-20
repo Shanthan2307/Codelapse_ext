@@ -61,7 +61,7 @@ The one-hour answer window starts when a student uploads, not when they open the
 | `answer_mode` | `written` or `voice` |
 | `tutor_hints`, `tutor_follow_ups`, `tutor_probes` | Voice answers only: how many hints, follow-ups and harder questions the tutor used on this question (from prompt version `tutor-v5` on, the tutor asks no harder questions and at most one follow-up, so `tutor_probes` is 0) |
 | `tutor_best_read` | Voice answers only: the strongest of the tutor's private reads of the answers (`solid`, `partial`, `unclear`, `none`) |
-| `generator_model`, `generator_prompt` | Which model and prompt version wrote the question (the tutor's, for adaptive questions) |
+| `generator_model`, `generator_prompt` | Which model and prompt version wrote the question (the tutor's, for adaptive questions). Questions came from `deepseek-ai/DeepSeek-V3-0324` until 2026-12-20, then from `deepseek-ai/DeepSeek-V4.1-Flash`; `… (thinking off)` or `deepseek-ai/DeepSeek-V3.1` mark a fallback used when that model was unavailable |
 | `minutes_to_answers` | Minutes from uploading to submitting the answers |
 | `answer_chars`, `answer_words` | Length of the answer |
 | `answer_text` | Only with `includeText=1` |

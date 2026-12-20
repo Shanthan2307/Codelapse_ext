@@ -139,6 +139,18 @@ describe('Question generation', () => {
     assert.strictEqual(set.log.length, 2);
   });
 
+  it('retries two questions about the same lines, then accepts them: a short program has few places to ask about', async () => {
+    const context = contextFor('honest-incremental');
+    const same = validOutput(context);
+    const code = same.questions.filter((q) => q.code_ref);
+    assert.ok(code.length >= 2, 'the fixture has two code questions');
+    code[1].code_ref = { ...code[0].code_ref! };
+    const set = await generateQuestions(context, scriptedModel([same, same]));
+    assert.strictEqual(set.status, 'ready');
+    assert.strictEqual(set.log.length, 2);
+    assert.match(set.log[0].validationErrors.join(' '), /same lines as another question/);
+  });
+
   it('records a model failure for the instructor instead of throwing', async () => {
     const context = contextFor('honest-incremental');
     const set = await generateQuestions(context, scriptedModel([new QuestionModelError('No Anthropic credentials found.')]));

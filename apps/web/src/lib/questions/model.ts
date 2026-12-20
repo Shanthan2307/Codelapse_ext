@@ -4,7 +4,8 @@ import { betaZodOutputFormat } from '@anthropic-ai/sdk/helpers/beta/zod';
 import { GeneratorOutput, GeneratorOutputSchema } from './schema';
 import { describeApiError } from '../ai/claudeErrors';
 import { createOpenAIClient, openAIModelName, parseWithOpenAI } from '../ai/openai';
-import { createFeatherlessClient, featherlessModelName, parseWithFeatherless } from '../ai/featherless';
+import { createFeatherlessClient, featherlessFallbackModelName, featherlessModelName, modelUnavailable, parseWithFeatherless } from '../ai/featherless';
+import type { FeatherlessOptions } from '../ai/featherless';
 import type OpenAI from 'openai';
 
 /**
@@ -18,6 +19,8 @@ export interface QuestionModel {
   generate(prompt: { system: string; user: string }): Promise<{
     output: GeneratorOutput;
     usage?: { inputTokens: number; outputTokens: number };
+    /** The model that wrote this reply, when it can differ from `model` (a fallback). */
+    model?: string;
   }>;
 }
 
@@ -90,18 +93,53 @@ export class OpenAIQuestionModel implements QuestionModel {
   }
 }
 
-/** An open-source model served by Featherless (DeepSeek V3 by default). */
+/** One way of asking Featherless for the questions. */
+interface Route {
+  model: string;
+  options: FeatherlessOptions;
+}
+
+/**
+ * Writes the questions on Featherless (DeepSeek V4.1 Flash by default), trying
+ * in turn, as long as the previous one cannot be used (busy, unreachable, too
+ * slow or out of room):
+ *   1. the main model with its thinking on (sharper questions, 10-25 s);
+ *   2. the same model with thinking off (3-7 s, and it always finished in tests);
+ *   3. the fallback model, in case the main model is down altogether.
+ * Once a route fails that way, later tries for the same set start at the next one.
+ * The time limits keep every try for one set inside the host's 300 s limit.
+ */
 export class FeatherlessQuestionModel implements QuestionModel {
   readonly provider = 'featherless';
   readonly model: string;
+  readonly fallbackModel: string | null;
   private readonly client: OpenAI;
+  private readonly routes: Route[];
+  private route = 0;
 
-  constructor(options: { model?: string; client?: OpenAI } = {}) {
+  constructor(options: { model?: string; fallbackModel?: string | null; client?: OpenAI } = {}) {
     this.model = options.model ?? featherlessModelName();
+    const fallback = options.fallbackModel === undefined ? featherlessFallbackModelName() : options.fallbackModel;
+    this.fallbackModel = fallback && fallback !== this.model ? fallback : null;
     this.client = options.client ?? createFeatherlessClient();
+    this.routes = [
+      { model: this.model, options: { maxTokens: 16000, timeoutMs: 60_000 } },
+      { model: this.model, options: { maxTokens: 8000, timeoutMs: 45_000, extraBody: { chat_template_kwargs: { thinking: false } } } },
+      ...(this.fallbackModel ? [{ model: this.fallbackModel, options: { maxTokens: 8000, timeoutMs: 80_000 } }] : [])
+    ];
   }
 
-  generate(prompt: { system: string; user: string }) {
-    return parseWithFeatherless(this.client, this.model, GeneratorOutputSchema, 'feedback_questions', prompt, (message) => new QuestionModelError(message));
+  async generate(prompt: { system: string; user: string }) {
+    for (;;) {
+      const { model, options } = this.routes[this.route];
+      try {
+        const result = await parseWithFeatherless(this.client, model, GeneratorOutputSchema, 'feedback_questions', prompt, (message) => new QuestionModelError(message), options);
+        return { ...result, model: this.route === 1 ? `${model} (thinking off)` : model };
+      } catch (err) {
+        if (this.route >= this.routes.length - 1 || !modelUnavailable(err)) throw err;
+        console.warn(`Question model ${model} (route ${this.route + 1}) could not be used: ${(err as Error).message}`);
+        this.route++;
+      }
+    }
   }
 }

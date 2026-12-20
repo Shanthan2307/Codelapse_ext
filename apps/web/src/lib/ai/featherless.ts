@@ -10,11 +10,28 @@ import { describeOpenAIError } from './openai';
  */
 export const FEATHERLESS_BASE_URL = 'https://api.featherless.ai/v1';
 
-/** Chosen because it follows a JSON schema reliably on Featherless; CODELAPSE_FEATHERLESS_MODEL overrides it. */
-export const DEFAULT_FEATHERLESS_MODEL = 'deepseek-ai/DeepSeek-V3-0324';
+/**
+ * Writes the questions; CODELAPSE_FEATHERLESS_MODEL overrides it. DeepSeek V3
+ * (deepseek-ai/DeepSeek-V3-0324) was used until 2026-12-20, when Featherless ran
+ * out of capacity for it and nearly every request timed out. V4.1 Flash wrote
+ * questions of the same kind for every assignment in 3-25 s.
+ */
+export const DEFAULT_FEATHERLESS_MODEL = 'deepseek-ai/DeepSeek-V4.1-Flash';
 
 export function featherlessModelName(): string {
   return process.env.CODELAPSE_FEATHERLESS_MODEL || DEFAULT_FEATHERLESS_MODEL;
+}
+
+/**
+ * Writes the questions when the main model cannot be used at all (down, out of
+ * capacity or unreachable). CODELAPSE_FEATHERLESS_FALLBACK_MODEL overrides it;
+ * "none" turns it off.
+ */
+export const DEFAULT_FEATHERLESS_FALLBACK_MODEL = 'deepseek-ai/DeepSeek-V3.1';
+
+export function featherlessFallbackModelName(): string | null {
+  const name = process.env.CODELAPSE_FEATHERLESS_FALLBACK_MODEL?.trim() || DEFAULT_FEATHERLESS_FALLBACK_MODEL;
+  return name.toLowerCase() === 'none' ? null : name;
 }
 
 /**
@@ -43,6 +60,25 @@ export interface FeatherlessOptions {
   extraBody?: Record<string, unknown>;
   /** Waits before each retry when Featherless answers that it is busy; one retry per entry. */
   busyWaitsMs?: number[];
+  /** Longest wait for one request, with no second try after a time-out; the client's own setting otherwise. */
+  timeoutMs?: number;
+}
+
+/**
+ * True when a request failed because the model could not be used just then
+ * (busy, out of capacity, not deployed, unreachable, too slow, or it ran out of
+ * room), not because of the request itself. Another model or setting may well succeed.
+ */
+export function modelUnavailable(err: unknown): boolean {
+  return (err as { modelUnavailable?: unknown } | null)?.modelUnavailable === true;
+}
+
+function isUnavailable(err: unknown): boolean {
+  if (err instanceof OpenAI.APIConnectionError) return true; // includes time-outs
+  const status = (err as { status?: unknown }).status;
+  if (typeof status === 'number' && (BUSY_STATUS.has(status) || status === 404)) return true;
+  const code = (err as { code?: unknown }).code;
+  return code === 'model_not_deployed' || code === 'capacity_exhausted';
 }
 
 /**
@@ -82,7 +118,8 @@ export async function parseWithFeatherless<T extends z.ZodType>(
   makeError: (message: string) => Error,
   options: FeatherlessOptions = {}
 ): Promise<{ output: z.infer<T>; usage?: { inputTokens: number; outputTokens: number } }> {
-  const { maxTokens = 8000, extraBody = {}, busyWaitsMs = BUSY_WAITS_MS } = options;
+  const { maxTokens = 8000, extraBody = {}, busyWaitsMs = BUSY_WAITS_MS, timeoutMs } = options;
+  const requestOptions = timeoutMs ? { timeout: timeoutMs, maxRetries: 0 } : undefined;
   let lastProblem = '';
   for (let attempt = 1; attempt <= FORMAT_ATTEMPTS; attempt++) {
     let response;
@@ -97,11 +134,17 @@ export async function parseWithFeatherless<T extends z.ZodType>(
           { role: 'user', content: prompt.user }
         ],
         ...extraBody
-      }));
+      }, requestOptions));
     } catch (err) {
-      throw makeError(describeOpenAIError(err, 'Featherless'));
+      const error = makeError(describeOpenAIError(err, 'Featherless'));
+      if (isUnavailable(err)) Object.assign(error, { modelUnavailable: true });
+      throw error;
     }
 
+    if (!Array.isArray(response?.choices)) {
+      // Seen from an overloaded model: a reply with no choices at all.
+      throw Object.assign(makeError('Featherless returned an empty response.'), { modelUnavailable: true });
+    }
     const choice = response.choices[0];
     if (!choice) {
       lastProblem = 'The model returned no reply.';
@@ -111,7 +154,8 @@ export async function parseWithFeatherless<T extends z.ZodType>(
       throw makeError('The model declined this request.');
     }
     if (choice.finish_reason === 'length') {
-      throw makeError('The model ran out of room before finishing.');
+      // Usually a model that thought for too long: another setting or model may well finish.
+      throw Object.assign(makeError('The model ran out of room before finishing.'), { modelUnavailable: true });
     }
     const parsed = schema.safeParse(parseJson(choice.message.content ?? ''));
     if (parsed.success) {
