@@ -49,15 +49,14 @@ No part of CodeLapse says that a student cheated. It shows what the recording an
 ## How it works
 
 ```mermaid
-flowchart LR
-    A["Student writes code<br/>in VS Code"] -->|"CodeLapse extension<br/>records edits and runs"| B[".codelapse<br/>recording"]
-    B --> C["Submission site<br/>(upload recording + code)"]
-    C --> D["Replay check:<br/>does the recording end<br/>at the submitted code?"]
-    C --> E["AI writes 4 questions<br/>from the recording<br/>and the code"]
-    C --> F["AI code check<br/>with step-by-step hints"]
-    E --> G["Student answers<br/>by voice or in writing"]
-    G --> H["AI reviews<br/>the answers"]
-    D --> I["Instructor view:<br/>replay, answers, reviews,<br/>signs of AI use, ratings"]
+flowchart TB
+    A["Student writes code in VS Code<br/>(the CodeLapse extension records edits and runs)"] --> B["Student uploads the .codelapse recording<br/>and the code to the submission site"]
+    B --> D["Replay check: does the recording<br/>end at the submitted code?"]
+    B --> E["AI writes 4 questions from<br/>the recording and the code"]
+    B --> F["AI code check, with<br/>step-by-step hints for the student"]
+    E --> G["Student answers by voice<br/>(AI tutor) or in writing"]
+    G --> H["A second AI reviews the answers"]
+    D --> I["Instructor view: replay, answers, reviews,<br/>signs of AI use, ratings, research export"]
     F --> I
     H --> I
 ```
